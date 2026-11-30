@@ -26,7 +26,10 @@ and shown in a Streamlit app.
    pip install -r requirements.txt
    python load_data.py
    python load_history.py
+   python train_models.py
    ```
+
+   If LightGBM fails with `Library not loaded: libomp.dylib`, install OpenMP: `brew install libomp`.
 
 `load_data.py` creates the `emlak` database if it does not exist, builds the tables from scratch and loads the data.
 **Every run drops and recreates all tables**, including stored model results and price history,
@@ -91,6 +94,41 @@ FROM cleaning_summary ORDER BY step_no;
 | 9 | Yearly rent above 20% of the price | set to NULL | 13 | 22,491 |
 
 Category values (e.g. `usage_status`, `heating_type`) are kept in Turkish, exactly as they appear in the source data.
+
+## Models
+
+`train_models.py` reads `v_listings` from the database and trains four models for each of two targets:
+**price** (all 22,491 listings) and **monthly rent** (the 5,216 listings with a declared rent).
+
+- **Same split for every model:** 70% train / 15% validation / 15% test, stratified by district, `random_state=42`.
+- **Log target:** models learn `log1p(target)`; predictions are converted back with `expm1`, and all metrics are in TL.
+- **Features:** area (gross / net m²), rooms, living rooms, bathrooms, building age, number of floors, floor,
+  property type, heating, furnishing, usage status (empty / tenant / owner), construction status, title status,
+  structure type, gated complex, loan eligibility, swap, district and neighborhood. The price is *not* a feature of the rent model.
+- **Ridge / Lasso:** log of area, scaled numbers, one-hot categories, target-encoded neighborhood.
+- **LightGBM / CatBoost:** native categorical features, early stopping on the validation set.
+- Every model is stored in `models`, its train / validation / test metrics in `metrics` and its test-set predictions in `predictions`.
+  The best model per target (lowest validation RMSE) is saved to `models/`.
+
+First results (test set, before hyperparameter tuning):
+
+| Target | Model | RMSE (TL) | MAE (TL) | MAPE | R² |
+|---|---|---:|---:|---:|---:|
+| Price | Ridge | 1,931,243 | 697,115 | 27.0% | 0.788 |
+| Price | Lasso | 1,957,631 | 699,766 | 27.1% | 0.783 |
+| Price | **LightGBM** | **1,474,841** | **537,155** | **20.6%** | **0.877** |
+| Price | CatBoost | 1,605,110 | 581,337 | 21.6% | 0.854 |
+| Rent | Ridge | 2,284 | 1,155 | 23.4% | 0.605 |
+| Rent | Lasso | 2,271 | 1,150 | 23.4% | 0.609 |
+| Rent | LightGBM | 2,417 | 1,167 | 22.3% | 0.557 |
+| Rent | CatBoost | 2,277 | **1,104** | **21.8%** | 0.607 |
+
+```sql
+SELECT m.target, m.model_name, x.split, x.rmse, x.mae, x.mape, x.r2
+FROM models m JOIN metrics x USING (model_id)
+WHERE x.split = 'test'
+ORDER BY m.target, x.rmse;
+```
 
 ## Price change 2020 → 2022
 

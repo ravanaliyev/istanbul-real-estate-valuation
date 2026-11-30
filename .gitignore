@@ -2,18 +2,18 @@
 venv/
 .venv/
 __pycache__/
+catboost_info/
 *.pyc
 .ipynb_checkpoints/
 
-# Ortam / gizli bilgiler
+# Environment / secrets
 .env
 
 # macOS
 .DS_Store
 
-# Eğitilmiş modeller (yeniden üretilebilir)
-models/*.joblib
-models/*.pkl
+# Trained models (re-created by train_models.py)
+models/
 
-# Ders dokümanı (hocaya ait, repoda paylaşılmaz)
+# Course document (belongs to the instructor, not shared)
 *.docx
