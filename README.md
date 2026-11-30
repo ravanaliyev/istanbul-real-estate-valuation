@@ -29,6 +29,7 @@ and shown in a Streamlit app.
    python train_models.py
    python tune_models.py      # hyperparameter search, ~10 minutes
    python explain_models.py   # SHAP figures
+   streamlit run app.py       # web app at http://localhost:8501
    ```
 
    If LightGBM fails with `Library not loaded: libomp.dylib`, install OpenMP: `brew install libomp`.
@@ -172,6 +173,26 @@ Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> �
 | | |
 |---|---|
 | ![Price SHAP](figures/shap_summary_price.png) | ![Rent usage status](figures/rent_usage_status_effect.png) |
+
+## Web app
+
+`streamlit run app.py` opens a web app with five tabs:
+
+| Tab | What it shows | Database source |
+|---|---|---|
+| Predict | Price and monthly rent estimate for a new home (district → neighborhood, size, building details) | writes to `predictions` (`source = 'app'`, inputs as JSONB, timestamp) |
+| Prediction history | The latest estimates made in the app | `predictions` + `models` |
+| Price change 2020–2022 | Change in median price per m² per district | `v_district_price_change` |
+| Model comparison | RMSE / MAE / MAPE / R² of every model for each split, with hyperparameters | `models` + `metrics` |
+| Explainability | SHAP figures, including the effect of usage status on rent | `figures/` |
+
+```sql
+-- Every estimate made in the app, newest first
+SELECT p.predicted_at, m.target, m.model_name, p.predicted, p.inputs->>'district' AS district
+FROM predictions p JOIN models m USING (model_id)
+WHERE p.source = 'app'
+ORDER BY p.predicted_at DESC;
+```
 
 ## Price change 2020 → 2022
 
