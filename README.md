@@ -42,8 +42,8 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 | `raw_listings`  | The CSV exactly as it is, all columns as text (25,155 rows) |
 | `districts`     | 39 districts |
 | `neighborhoods` | 730 neighborhoods (each linked to a district) |
-| `listings`      | Cleaned apartment and residence listings (22,491 rows, 5,229 with rent) |
-| `cleaning_log`  | Every row removed and every value set to NULL during cleaning, with the reason |
+| `listings`      | Cleaned apartment and residence listings (22,491 rows, 5,216 with rent) |
+| `cleaning_summary` | One row per cleaning step: what was done and how many rows it affected |
 | `models`        | Every trained model: name, target (price / rent), hyperparameters |
 | `metrics`       | RMSE / MAE / MAPE / R² of each model per data split, with timestamp |
 | `predictions`   | Predictions from the test set and from the app, with timestamp |
@@ -58,26 +58,29 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 - The most extreme 0.5% of price per m² on each side were treated as outliers and removed.
 - Rent outside 500 – 100,000 TL was set to NULL; the listing still stays in the price model.
 - Net m² larger than gross m², or below 15 m², was set to NULL.
+- Rent was set to NULL when the yearly rent exceeds 20% of the price (13 listings; the median is about 4%, so these are likely typos).
 - Building age ranges were mapped to their midpoint (5-10 → 7, 21 and above → 25).
 - Floor labels were converted to numbers: basement < 0, entrance and garden floors = 0, roof floor = number of floors in the building.
 
-Each removed row and each nulled value is recorded in `cleaning_log` together with the step that removed it
-(and, for duplicates, the row that was kept). Summary:
+Each step and the number of rows it affected are stored in `cleaning_summary`:
 
 ```sql
-SELECT step, action, COUNT(*) FROM cleaning_log GROUP BY step, action ORDER BY MIN(log_id);
+SELECT step_no, description, action, rows_affected, rows_remaining
+FROM cleaning_summary ORDER BY step_no;
 ```
 
-| Step | Action | Rows |
-|---|---|---:|
-| exact_duplicate | dropped | 171 |
-| near_duplicate (re-posted listing) | dropped | 362 |
-| not_apartment | dropped | 1,853 |
-| price_out_of_range | dropped | 33 |
-| gross_m2_out_of_range | dropped | 19 |
-| price_per_m2_outlier | dropped | 226 |
-| net_m2_implausible | set to NULL | 49 |
-| rent_out_of_range | set to NULL | 167 |
+| # | Step | Action | Rows | Remaining |
+|--:|---|---|---:|---:|
+| 0 | Raw listings loaded from the CSV | loaded | 25,155 | 25,155 |
+| 1 | Exact duplicate listings | dropped | 171 | 24,984 |
+| 2 | Same listing posted with different dates (latest copy kept) | dropped | 362 | 24,622 |
+| 3 | Not an apartment or residence | dropped | 1,853 | 22,769 |
+| 4 | Price outside 100 thousand – 100 million TL | dropped | 33 | 22,736 |
+| 5 | Gross area outside 30 – 1,000 m² | dropped | 19 | 22,717 |
+| 6 | Price per m² outside 2,619 – 108,000 TL | dropped | 226 | 22,491 |
+| 7 | Net m² larger than gross m² or below 15 m² | set to NULL | 49 | 22,491 |
+| 8 | Rent outside 500 – 100,000 TL | set to NULL | 167 | 22,491 |
+| 9 | Yearly rent above 20% of the price | set to NULL | 13 | 22,491 |
 
 Category values (e.g. `usage_status`, `heating_type`) are kept in Turkish, exactly as they appear in the source data.
 
