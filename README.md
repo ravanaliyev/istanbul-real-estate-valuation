@@ -1,9 +1,16 @@
-# Gayrimenkul Değerleme ve Kira Tahmin Motoru
+# Istanbul Real Estate Valuation & Rent Prediction
 
-## Kurulum (macOS)
+A regression-based system that estimates the fair market value and monthly rent of apartments in Istanbul.
+Raw listings are stored in PostgreSQL, cleaned inside the database pipeline, and used to train and compare
+several models (Ridge, Lasso, LightGBM, CatBoost). Model metrics and predictions are written back to the database
+and shown in a Streamlit app.
 
-1. **Postgres.app**'i kur (postgresapp.com), aç ve **Initialize**'a bas.
-2. Proje klasörünü hazırla. İçinde şu dosyalar olsun:
+> Prices reflect market conditions in early 2022 (listings from late 2021 to February 2022).
+
+## Setup (macOS)
+
+1. Install **Postgres.app** (postgresapp.com), open it and click **Initialize**.
+2. Make sure the project folder contains:
    ```
    emlak/
    ├── HouseData.csv
@@ -11,7 +18,7 @@
    ├── load_data.py
    └── requirements.txt
    ```
-3. Terminalde:
+3. In a terminal:
    ```bash
    cd emlak
    python3 -m venv venv
@@ -20,34 +27,44 @@
    python load_data.py
    ```
 
-`load_data.py`, `emlak` veritabanı yoksa onu oluşturur, tabloları sıfırdan kurar ve veriyi yükler.
-Her çalıştırmada tablolar silinip yeniden oluşturulur.
+`load_data.py` creates the `emlak` database if it does not exist, builds the tables from scratch and loads the data.
+**Every run drops and recreates all tables**, including stored model results.
 
-Postgres.app dışında bir kurulum kullanıyorsan (kullanıcı adı ya da şifre farklıysa):
+If you are not using Postgres.app (different user name or password):
 ```bash
-export DATABASE_URL="postgresql+psycopg2://kullanici:sifre@localhost:5432/emlak"
+export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 ```
 
-## Tablolar
+## Tables
 
-| Tablo         | İçerik |
-|---------------|--------|
-| `ham_ilanlar` | CSV'nin hiç değiştirilmemiş hali (25.155 satır) |
-| `ilceler`     | 39 ilçe |
-| `mahalleler`  | 730 mahalle (ilçeye bağlı) |
-| `ilanlar`     | Temizlenmiş daire ve rezidans ilanları (22.832 satır, 5.247'sinde kira bilgisi var) |
-| `modeller`    | Eğitilen her model: adı, hedefi (fiyat/kira), hiperparametreleri |
-| `metrikler`   | Her modelin RMSE / MAE / MAPE / R² değerleri ve zaman damgası |
-| `tahminler`   | Test seti ve arayüzden gelen tahminler, zaman damgasıyla |
-| `v_ilanlar`   | Görünüm: ilanlar + mahalle + ilçe adı (model eğitiminde kullanılacak) |
+| Table           | Contents |
+|-----------------|----------|
+| `raw_listings`  | The CSV exactly as it is, all columns as text (25,155 rows) |
+| `districts`     | 39 districts |
+| `neighborhoods` | 730 neighborhoods (each linked to a district) |
+| `listings`      | Cleaned apartment and residence listings (22,832 rows, 5,247 with rent) |
+| `models`        | Every trained model: name, target (price / rent), hyperparameters |
+| `metrics`       | RMSE / MAE / MAPE / R² of each model per data split, with timestamp |
+| `predictions`   | Predictions from the test set and from the app, with timestamp |
+| `v_listings`    | View: listings + neighborhood and district names (used for model training) |
 
-## Temizleme kuralları
+## Cleaning rules
 
-- Birebir tekrar eden 171 ilan atıldı.
-- Sadece **Daire** ve **Residence** tutuldu (villa, bina, yalı vb. atıldı).
-- Fiyat 100 bin ile 100 milyon TL, brüt alan 30 ile 1000 m² arasında olmalı.
-- m² fiyatında en uçtaki %0,5'lik dilimler (alt ve üst) aykırı değer sayılıp atıldı.
-- Kira 500 ile 100.000 TL arasında değilse NULL yapıldı; ilan fiyat modelinde kalmaya devam eder.
-- Net m² brüt m²'den büyükse NULL yapıldı.
-- Bina yaşı aralıkları orta noktaya çevrildi (5-10 → 7, 21 ve üzeri → 25).
-- Kat bilgisi sayıya çevrildi: bodrum/kot < 0, giriş ve bahçe katı = 0, çatı katı = bina kat sayısı.
+- 171 exact duplicate listings were removed.
+- Only **apartments** (`Daire`) and **residences** were kept (villas, whole buildings, waterside mansions etc. were removed).
+- Price must be between 100 thousand and 100 million TL, gross area between 30 and 1,000 m².
+- The most extreme 0.5% of price per m² on each side were treated as outliers and removed.
+- Rent outside 500 – 100,000 TL was set to NULL; the listing still stays in the price model.
+- Net m² larger than gross m², or below 15 m², was set to NULL.
+- Building age ranges were mapped to their midpoint (5-10 → 7, 21 and above → 25).
+- Floor labels were converted to numbers: basement < 0, entrance and garden floors = 0, roof floor = number of floors in the building.
+
+Category values (e.g. `usage_status`, `heating_type`) are kept in Turkish, exactly as they appear in the source data.
+
+## Data
+
+- `HouseData.csv`: Istanbul for-sale listings (late 2021 – February 2022), including the declared rental income.
+- `istanbul_house_prices_202x.csv`: Istanbul for-sale listings (December 2019 – January 2020), used only for district-level price change.
+
+The rent model is trained on listings where the seller declared a rental income (`RentalIncome`). Some of these values
+reflect an existing rental contract and some are the seller's own estimate.

@@ -1,17 +1,17 @@
 """
 HouseData.csv -> PostgreSQL
 
-1. schema.sql çalıştırılır (tablolar sıfırdan oluşturulur).
-2. CSV olduğu gibi `ham_ilanlar` tablosuna yazılır.
-3. Ham veri VERİTABANINDAN geri okunur, temizlenir.
-4. Temiz veri `ilceler`, `mahalleler`, `ilanlar` tablolarına yazılır.
+1. Run schema.sql (all tables are recreated from scratch).
+2. Write the CSV as-is into `raw_listings`.
+3. Read the raw data back FROM THE DATABASE and clean it.
+4. Write the clean data into `districts`, `neighborhoods` and `listings`.
 
-Kullanım:
-    python load_data.py                      # HouseData.csv aynı klasörde
-    python load_data.py --csv yol/HouseData.csv
+Usage:
+    python load_data.py                         # HouseData.csv in the same folder
+    python load_data.py --csv path/HouseData.csv
 
-Bağlantı adresi DATABASE_URL ortam değişkeninden okunur. Verilmezse
-Postgres.app varsayılanı kullanılır (Mac kullanıcı adınla, şifresiz).
+The connection string is read from the DATABASE_URL environment variable.
+If it is not set, the Postgres.app default is used (your macOS user, no password).
 """
 
 import argparse
@@ -28,8 +28,8 @@ from sqlalchemy.engine import make_url
 DB_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://localhost:5432/emlak")
 BASE_DIR = Path(__file__).resolve().parent
 
-# CSV sütun adı -> ham_ilanlar sütun adı
-HAM_SUTUNLAR = {
+# CSV column name -> raw_listings column name
+RAW_COLUMNS = {
     "district": "district", "price": "price", "address": "address",
     "AdUpdateDate": "ad_update_date", "Category": "category",
     "GrossSquareMeters": "gross_square_meters", "BuildingAge": "building_age",
@@ -49,170 +49,174 @@ HAM_SUTUNLAR = {
     "BathroomSquareMeters": "bathroom_square_meters", "BalconySquareMeters": "balcony_square_meters",
 }
 
-AYLAR = {"Ocak": 1, "Şubat": 2, "Mart": 3, "Nisan": 4, "Mayıs": 5, "Haziran": 6,
-         "Temmuz": 7, "Ağustos": 8, "Eylül": 9, "Ekim": 10, "Kasım": 11, "Aralık": 12}
+# Turkish month names used in the dates of the source data
+MONTHS = {"Ocak": 1, "Şubat": 2, "Mart": 3, "Nisan": 4, "Mayıs": 5, "Haziran": 6,
+          "Temmuz": 7, "Ağustos": 8, "Eylül": 9, "Ekim": 10, "Kasım": 11, "Aralık": 12}
 
-BINA_YASI = {"0 (Yeni)": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5-10": 7, "11-15": 13,
-             "16-20": 18, "20 Ve Üzeri": 25, "21 Ve Üzeri": 25}
+# Building age ranges -> midpoint ("Yeni" = new, "Ve Üzeri" = and above)
+BUILDING_AGE = {"0 (Yeni)": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5-10": 7, "11-15": 13,
+                "16-20": 18, "20 Ve Üzeri": 25, "21 Ve Üzeri": 25}
 
-# Temizlik eşikleri
-TUTULAN_TIPLER = {"Daire", "Residence"}
-FIYAT_ARALIGI = (100_000, 100_000_000)       # TL
-BRUT_M2_ARALIGI = (30, 1000)
-KIRA_ARALIGI = (500, 100_000)                 # TL / ay
-M2_FIYAT_YUZDELIK = (0.005, 0.995)            # m² fiyatında uç %0,5'leri at
+# Cleaning thresholds
+KEPT_TYPES = {"Daire", "Residence"}            # apartment, residence
+PRICE_RANGE = (100_000, 100_000_000)           # TL
+GROSS_M2_RANGE = (30, 1000)
+RENT_RANGE = (500, 100_000)                    # TL / month
+PRICE_PER_M2_QUANTILES = (0.005, 0.995)        # drop the extreme 0.5% on each side
 
 
 # ----------------------------------------------------------------------
-# Yardımcı ayrıştırıcılar
+# Parsing helpers
 # ----------------------------------------------------------------------
-def sayi_al(seri: pd.Series, desen: str, binlik: str) -> pd.Series:
-    """Metnin başındaki sayıyı alır, binlik ayırıcıyı siler."""
-    s = seri.str.extract(desen)[0].str.replace(binlik, "", regex=False)
+def parse_number(series: pd.Series, pattern: str, thousands_sep: str) -> pd.Series:
+    """Take the number at the start of the text and remove the thousands separator."""
+    s = series.str.extract(pattern)[0].str.replace(thousands_sep, "", regex=False)
     return pd.to_numeric(s, errors="coerce")
 
 
-def tarih_al(seri: pd.Series) -> pd.Series:
+def parse_date(series: pd.Series) -> pd.Series:
     """'24 Şubat 2022' -> 2022-02-24"""
-    p = seri.str.split(" ", expand=True)
+    p = series.str.split(" ", expand=True)
     return pd.to_datetime(
         dict(year=pd.to_numeric(p[2], errors="coerce"),
-             month=p[1].map(AYLAR),
+             month=p[1].map(MONTHS),
              day=pd.to_numeric(p[0], errors="coerce")),
         errors="coerce",
     ).dt.date
 
 
-def oda_ayir(deger):
+def split_rooms(value):
     """'3+1' -> (3, 1) | '3.5+1' -> (3.5, 1) | 'Stüdyo' -> (1, 0) | '8+ Oda' -> (8, None)"""
-    if pd.isna(deger):
+    if pd.isna(value):
         return (None, None)
-    if deger == "Stüdyo":
+    if value == "Stüdyo":  # studio flat
         return (1, 0)
-    m = re.fullmatch(r"([\d.]+)\+(\d+)", deger)
+    m = re.fullmatch(r"([\d.]+)\+(\d+)", value)
     if m:
         return (float(m.group(1)), int(m.group(2)))
-    m = re.fullmatch(r"(\d+)\+? Oda", deger)
+    m = re.fullmatch(r"(\d+)\+? Oda", value)  # "Oda" = room
     if m:
-        return (float(m.group(1)), 0 if "+" not in deger else None)
+        return (float(m.group(1)), 0 if "+" not in value else None)
     return (None, None)
 
 
-def kat_no(deger, bina_kat):
-    """Kat bilgisini sayıya çevirir: bodrum/kot < 0, giriş katları = 0."""
-    if pd.isna(deger):
+def floor_number(value, building_floors):
+    """Convert the floor label to a number: basement < 0, ground-level floors = 0."""
+    if pd.isna(value):
         return None
-    m = re.fullmatch(r"(\d+)\. Kat", deger)
+    m = re.fullmatch(r"(\d+)\. Kat", value)                  # "3. Kat" = 3rd floor
     if m:
         return int(m.group(1))
-    m = re.fullmatch(r"Kot (\d) \(-\d\)\. Kat", deger)
+    m = re.fullmatch(r"Kot (\d) \(-\d\)\. Kat", value)       # "Kot 2" = 2 levels below ground
     if m:
         return -int(m.group(1))
-    m = re.fullmatch(r"(\d+)-(\d+)\. Kat", deger)
+    m = re.fullmatch(r"(\d+)-(\d+)\. Kat", value)            # range -> midpoint
     if m:
         return (int(m.group(1)) + int(m.group(2))) // 2
-    if deger == "40+. Kat":
+    if value == "40+. Kat":
         return 40
-    if deger in {"Düz Giriş", "Yüksek Giriş", "Bahçe Katı", "Bahçe Dublex", "Müstakil", "Villa Tipi"}:
+    # entrance, raised entrance, garden floor, garden duplex, detached, villa type
+    if value in {"Düz Giriş", "Yüksek Giriş", "Bahçe Katı", "Bahçe Dublex", "Müstakil", "Villa Tipi"}:
         return 0
-    if "Bodrum" in deger:
+    if "Bodrum" in value:                                     # basement
         return -1
-    if deger.startswith("Çatı"):
-        return bina_kat
+    if value.startswith("Çatı"):                              # roof floor -> top floor
+        return building_floors
     return None
 
 
-def evet_hayir(seri: pd.Series, evet: str, hayir: str) -> pd.Series:
-    return seri.map({evet: True, hayir: False})  # diğer her şey -> NaN (NULL)
+def yes_no(series: pd.Series, yes: str, no: str) -> pd.Series:
+    return series.map({yes: True, no: False})  # anything else -> NaN (NULL)
 
 
 # ----------------------------------------------------------------------
-# Temizleme
+# Cleaning
 # ----------------------------------------------------------------------
-def temizle(ham: pd.DataFrame) -> pd.DataFrame:
-    rapor = [("Ham ilan", len(ham))]
+def clean(raw: pd.DataFrame) -> pd.DataFrame:
+    report = [("Raw listings", len(raw))]
 
-    # Birebir tekrar eden ilanlar (kaynak_no hariç tüm sütunlar aynı)
-    icerik = [c for c in ham.columns if c not in ("kaynak_no", "yuklenme_zamani")]
-    ham = ham.drop_duplicates(subset=icerik)
-    rapor.append(("Tekrarlar atıldıktan sonra", len(ham)))
+    # Exact duplicates (all columns identical except source_row)
+    content_cols = [c for c in raw.columns if c not in ("source_row", "loaded_at")]
+    raw = raw.drop_duplicates(subset=content_cols)
+    report.append(("After removing duplicates", len(raw)))
 
-    # Adres: ['Anasayfa', 'Satılık Daire', 'İstanbul Satılık Daire', 'Adalar Satılık Daire', 'Maden Mahallesi Satılık Daire']
-    adres = ham["address"].apply(ast.literal_eval)
-    satilik = r"\s+Satılık.*$"
+    # Address: ['Anasayfa', 'Satılık Daire', 'İstanbul Satılık Daire', 'Adalar Satılık Daire', 'Maden Mahallesi Satılık Daire']
+    address = raw["address"].apply(ast.literal_eval)
+    for_sale = r"\s+Satılık.*$"  # "Satılık" = for sale
 
-    df = pd.DataFrame({"kaynak_no": ham["kaynak_no"].astype(int).values})
-    df["mulk_tipi"] = adres.str[1].str.replace("Satılık ", "", regex=False).values
-    df["ilce"] = adres.str[3].str.replace(satilik, "", regex=True).str.strip().values
-    df["mahalle"] = adres.str[4].str.replace(satilik, "", regex=True).str.strip().values
+    df = pd.DataFrame({"source_row": raw["source_row"].astype(int).values})
+    df["property_type"] = address.str[1].str.replace("Satılık ", "", regex=False).values
+    df["district"] = address.str[3].str.replace(for_sale, "", regex=True).str.strip().values
+    df["neighborhood"] = address.str[4].str.replace(for_sale, "", regex=True).str.strip().values
 
-    # Fiyat: '700,000TLarrow_downward%16' gibi indirim etiketlerini dikkate alarak
-    df["fiyat"] = sayi_al(ham["price"], r"^([\d,]+)TL", ",").values
-    df["kira"] = sayi_al(ham["rental_income"], r"^([\d.]+) TL", ".").values
-    df["brut_m2"] = sayi_al(ham["gross_square_meters"], r"^([\d.]+) m2", ".").values
-    df["net_m2"] = sayi_al(ham["net_square_meters"], r"^([\d.]+) m2", ".").values
+    # Price: handles discount tags such as '700,000TLarrow_downward%16'
+    df["price"] = parse_number(raw["price"], r"^([\d,]+)TL", ",").values
+    df["rent"] = parse_number(raw["rental_income"], r"^([\d.]+) TL", ".").values
+    df["gross_m2"] = parse_number(raw["gross_square_meters"], r"^([\d.]+) m2", ".").values
+    df["net_m2"] = parse_number(raw["net_square_meters"], r"^([\d.]+) m2", ".").values
 
-    odalar = ham["number_of_rooms"].apply(oda_ayir)
-    df["oda_sayisi"] = odalar.str[0].values
-    df["salon_sayisi"] = odalar.str[1].values
+    rooms = raw["number_of_rooms"].apply(split_rooms)
+    df["rooms"] = rooms.str[0].values
+    df["living_rooms"] = rooms.str[1].values
 
-    df["banyo_sayisi"] = ham["number_of_bathrooms"].replace({"Yok": "0", "6+": "6"}).pipe(pd.to_numeric, errors="coerce").values
-    df["bina_yasi"] = ham["building_age"].map(BINA_YASI).values
-    df["bina_kat_sayisi"] = pd.to_numeric(ham["number_floors_of_building"], errors="coerce").values
-    df["kat_bilgisi"] = ham["floor_location"].values
-    df["kat_no"] = [kat_no(k, b) for k, b in zip(df["kat_bilgisi"], df["bina_kat_sayisi"])]
+    # "Yok" = none
+    df["bathrooms"] = raw["number_of_bathrooms"].replace({"Yok": "0", "6+": "6"}).pipe(pd.to_numeric, errors="coerce").values
+    df["building_age"] = raw["building_age"].map(BUILDING_AGE).values
+    df["building_floors"] = pd.to_numeric(raw["number_floors_of_building"], errors="coerce").values
+    df["floor_label"] = raw["floor_location"].values
+    df["floor"] = [floor_number(f, b) for f, b in zip(df["floor_label"], df["building_floors"])]
 
-    df["isitma_tipi"] = ham["heating_type"].values
-    df["esya_durumu"] = ham["item_status"].values
-    df["kullanim_durumu"] = ham["using_status"].values
-    df["yapi_durumu"] = ham["build_status"].values
-    df["tapu_durumu"] = ham["title_status"].values
-    df["yapi_tipi"] = ham["structure_type"].values
-    df["site_icinde"] = evet_hayir(ham["inside_the_site"], "Evet", "Hayır").values
-    df["krediye_uygun"] = evet_hayir(ham["credit_eligibility"], "Krediye Uygun", "Krediye Uygun Değil").values
-    df["takas"] = evet_hayir(ham["swap"], "Var", "Yok").values
-    df["ilan_tarihi"] = tarih_al(ham["ad_creation_date"]).values
-    df["guncelleme_tarihi"] = tarih_al(ham["ad_update_date"]).values
+    df["heating_type"] = raw["heating_type"].values
+    df["furnishing"] = raw["item_status"].values
+    df["usage_status"] = raw["using_status"].values
+    df["construction_status"] = raw["build_status"].values
+    df["title_status"] = raw["title_status"].values
+    df["structure_type"] = raw["structure_type"].values
+    df["in_complex"] = yes_no(raw["inside_the_site"], "Evet", "Hayır").values
+    df["loan_eligible"] = yes_no(raw["credit_eligibility"], "Krediye Uygun", "Krediye Uygun Değil").values
+    df["swap"] = yes_no(raw["swap"], "Var", "Yok").values
+    df["listed_date"] = parse_date(raw["ad_creation_date"]).values
+    df["updated_date"] = parse_date(raw["ad_update_date"]).values
 
-    # --- Filtreler ---
-    df = df[df["mulk_tipi"].isin(TUTULAN_TIPLER)]
-    rapor.append(("Sadece Daire + Residence", len(df)))
+    # --- Filters ---
+    df = df[df["property_type"].isin(KEPT_TYPES)]
+    report.append(("Apartments + residences only", len(df)))
 
-    df = df[df["fiyat"].between(*FIYAT_ARALIGI) & df["brut_m2"].between(*BRUT_M2_ARALIGI)]
-    rapor.append(("Fiyat ve brüt m² aralık dışı atıldı", len(df)))
+    df = df[df["price"].between(*PRICE_RANGE) & df["gross_m2"].between(*GROSS_M2_RANGE)]
+    report.append(("Price / gross m² out of range removed", len(df)))
 
-    m2_fiyat = df["fiyat"] / df["brut_m2"]
-    alt, ust = m2_fiyat.quantile(M2_FIYAT_YUZDELIK)
-    df = df[m2_fiyat.between(alt, ust)]
-    rapor.append((f"m² fiyatı {alt:,.0f}-{ust:,.0f} TL arası", len(df)))
+    price_per_m2 = df["price"] / df["gross_m2"]
+    low, high = price_per_m2.quantile(PRICE_PER_M2_QUANTILES)
+    df = df[price_per_m2.between(low, high)]
+    report.append((f"Price per m² within {low:,.0f}-{high:,.0f} TL", len(df)))
 
-    # Mantıksız net m² -> NULL (satırı atmıyoruz)
-    df.loc[(df["net_m2"] > df["brut_m2"]) | (df["net_m2"] < 15), "net_m2"] = np.nan
+    # Implausible net m² -> NULL (the row is kept)
+    df.loc[(df["net_m2"] > df["gross_m2"]) | (df["net_m2"] < 15), "net_m2"] = np.nan
 
-    # Mantıksız kira -> NULL (fiyat modeli için satır kalır)
-    df.loc[~df["kira"].between(*KIRA_ARALIGI), "kira"] = np.nan
+    # Implausible rent -> NULL (the row stays for the price model)
+    df.loc[~df["rent"].between(*RENT_RANGE), "rent"] = np.nan
 
-    print("\nTemizleme özeti")
+    print("\nCleaning summary")
     print("-" * 56)
-    for adim, n in rapor:
-        print(f"{adim:<44}{n:>10,}")
-    print(f"{'Kira bilgisi olan ilan':<44}{df['kira'].notna().sum():>10,}")
+    for step, n in report:
+        print(f"{step:<44}{n:>10,}")
+    print(f"{'Listings with rent information':<44}{df['rent'].notna().sum():>10,}")
     print("-" * 56)
     return df.reset_index(drop=True)
 
 
 # ----------------------------------------------------------------------
-# Veritabanı işlemleri
+# Database
 # ----------------------------------------------------------------------
-def veritabani_yoksa_olustur(url: str):
+def create_database_if_missing(url: str):
     u = make_url(url)
-    yonetici = create_engine(u.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    with yonetici.connect() as c:
-        var = c.execute(text("SELECT 1 FROM pg_database WHERE datname = :d"), {"d": u.database}).scalar()
-        if not var:
+    admin = create_engine(u.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as c:
+        exists = c.execute(text("SELECT 1 FROM pg_database WHERE datname = :d"), {"d": u.database}).scalar()
+        if not exists:
             c.execute(text(f'CREATE DATABASE "{u.database}"'))
-            print(f"'{u.database}' veritabanı oluşturuldu.")
-    yonetici.dispose()
+            print(f"Database '{u.database}' created.")
+    admin.dispose()
 
 
 def main():
@@ -220,45 +224,47 @@ def main():
     ap.add_argument("--csv", default=BASE_DIR / "HouseData.csv")
     args = ap.parse_args()
 
-    veritabani_yoksa_olustur(DB_URL)
+    create_database_if_missing(DB_URL)
     engine = create_engine(DB_URL)
 
-    # 1) Şema
+    # 1) Schema
     with engine.begin() as c:
         c.exec_driver_sql((BASE_DIR / "schema.sql").read_text(encoding="utf-8"))
-    print("Şema oluşturuldu.")
+    print("Schema created.")
 
-    # 2) CSV -> ham_ilanlar
+    # 2) CSV -> raw_listings
     csv = pd.read_csv(args.csv, dtype=str)
-    csv = csv.rename(columns={"Unnamed: 0": "kaynak_no", **HAM_SUTUNLAR})
-    csv["kaynak_no"] = csv["kaynak_no"].astype(int)
-    csv.to_sql("ham_ilanlar", engine, if_exists="append", index=False, method="multi", chunksize=2000)
-    print(f"ham_ilanlar: {len(csv):,} satır yüklendi.")
+    csv = csv.rename(columns={"Unnamed: 0": "source_row", **RAW_COLUMNS})
+    csv["source_row"] = csv["source_row"].astype(int)
+    csv.to_sql("raw_listings", engine, if_exists="append", index=False, method="multi", chunksize=2000)
+    print(f"raw_listings: {len(csv):,} rows loaded.")
 
-    # 3) Ham veriyi veritabanından geri oku ve temizle
-    ham = pd.read_sql("SELECT * FROM ham_ilanlar ORDER BY kaynak_no", engine)
-    temiz = temizle(ham)
+    # 3) Read the raw data back from the database and clean it
+    raw = pd.read_sql("SELECT * FROM raw_listings ORDER BY source_row", engine)
+    cleaned = clean(raw)
 
-    # 4) ilceler -> mahalleler -> ilanlar
+    # 4) districts -> neighborhoods -> listings
     with engine.begin() as c:
-        ilceler = pd.DataFrame({"ad": sorted(temiz["ilce"].unique())})
-        ilceler.to_sql("ilceler", c, if_exists="append", index=False)
-        ilce_id = dict(c.execute(text("SELECT ad, ilce_id FROM ilceler")).all())
+        districts = pd.DataFrame({"name": sorted(cleaned["district"].unique())})
+        districts.to_sql("districts", c, if_exists="append", index=False)
+        district_id = dict(c.execute(text("SELECT name, district_id FROM districts")).all())
 
-        mah = temiz[["ilce", "mahalle"]].drop_duplicates().rename(columns={"mahalle": "ad"})
-        mah["ilce_id"] = mah.pop("ilce").map(ilce_id)
-        mah.to_sql("mahalleler", c, if_exists="append", index=False)
-        mahalle_id = {(i, a): m for m, i, a in c.execute(text("SELECT mahalle_id, ilce_id, ad FROM mahalleler"))}
+        nb = cleaned[["district", "neighborhood"]].drop_duplicates().rename(columns={"neighborhood": "name"})
+        nb["district_id"] = nb.pop("district").map(district_id)
+        nb.to_sql("neighborhoods", c, if_exists="append", index=False)
+        neighborhood_id = {(d, n): i for i, d, n in
+                           c.execute(text("SELECT neighborhood_id, district_id, name FROM neighborhoods"))}
 
-        temiz["mahalle_id"] = [mahalle_id[(ilce_id[i], m)] for i, m in zip(temiz["ilce"], temiz["mahalle"])]
-        ilanlar = temiz.drop(columns=["ilce", "mahalle"])
-        ilanlar.to_sql("ilanlar", c, if_exists="append", index=False, method="multi", chunksize=2000)
+        cleaned["neighborhood_id"] = [neighborhood_id[(district_id[d], n)]
+                                      for d, n in zip(cleaned["district"], cleaned["neighborhood"])]
+        listings = cleaned.drop(columns=["district", "neighborhood"])
+        listings.to_sql("listings", c, if_exists="append", index=False, method="multi", chunksize=2000)
 
     with engine.connect() as c:
-        for tablo in ["ham_ilanlar", "ilceler", "mahalleler", "ilanlar"]:
-            n = c.execute(text(f"SELECT COUNT(*) FROM {tablo}")).scalar()
-            print(f"{tablo:<14}{n:>8,} satır")
-    print("\nTamam. Model eğitimi için:  SELECT * FROM v_ilanlar;")
+        for table in ["raw_listings", "districts", "neighborhoods", "listings"]:
+            n = c.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar()
+            print(f"{table:<14}{n:>8,} rows")
+    print("\nDone. For model training:  SELECT * FROM v_listings;")
 
 
 if __name__ == "__main__":

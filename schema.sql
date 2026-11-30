@@ -1,19 +1,19 @@
 -- =====================================================================
--- Gayrimenkul Değerleme ve Kira Tahmin Motoru - Veritabanı Şeması
+-- Istanbul Real Estate Valuation & Rent Prediction - Database Schema
 -- PostgreSQL 14+
 --
--- Akış:  HouseData.csv -> ham_ilanlar -> (temizleme) -> ilceler / mahalleler / ilanlar
---        ilanlar -> (model eğitimi) -> modeller / metrikler / tahminler
+-- Flow:  HouseData.csv -> raw_listings -> (cleaning) -> districts / neighborhoods / listings
+--        listings -> (model training) -> models / metrics / predictions
 -- =====================================================================
 
-DROP VIEW  IF EXISTS v_ilanlar;
-DROP TABLE IF EXISTS tahminler, metrikler, modeller, ilanlar, mahalleler, ilceler, ham_ilanlar CASCADE;
+DROP VIEW  IF EXISTS v_listings;
+DROP TABLE IF EXISTS predictions, metrics, models, listings, neighborhoods, districts, raw_listings CASCADE;
 
 -- ---------------------------------------------------------------------
--- 1) Ham veri: CSV'nin hiç değiştirilmemiş hali (tüm sütunlar metin)
+-- 1) Raw data: the CSV exactly as it is (every column stored as text)
 -- ---------------------------------------------------------------------
-CREATE TABLE ham_ilanlar (
-    kaynak_no                  INTEGER PRIMARY KEY,   -- CSV'deki satır numarası
+CREATE TABLE raw_listings (
+    source_row                 INTEGER PRIMARY KEY,   -- row number in the CSV
     district                   TEXT,
     price                      TEXT,
     address                    TEXT,
@@ -51,102 +51,102 @@ CREATE TABLE ham_ilanlar (
     subscription               TEXT,
     bathroom_square_meters     TEXT,
     balcony_square_meters      TEXT,
-    yuklenme_zamani            TIMESTAMP NOT NULL DEFAULT now()
+    loaded_at                  TIMESTAMP NOT NULL DEFAULT now()
 );
 
 -- ---------------------------------------------------------------------
--- 2) Konum tabloları
+-- 2) Location tables
 -- ---------------------------------------------------------------------
-CREATE TABLE ilceler (
-    ilce_id  SERIAL PRIMARY KEY,
-    ad       VARCHAR(50) NOT NULL UNIQUE
+CREATE TABLE districts (
+    district_id  SERIAL PRIMARY KEY,
+    name         VARCHAR(50) NOT NULL UNIQUE
 );
 
-CREATE TABLE mahalleler (
-    mahalle_id  SERIAL PRIMARY KEY,
-    ilce_id     INTEGER NOT NULL REFERENCES ilceler(ilce_id),
-    ad          VARCHAR(100) NOT NULL,
-    UNIQUE (ilce_id, ad)
+CREATE TABLE neighborhoods (
+    neighborhood_id  SERIAL PRIMARY KEY,
+    district_id      INTEGER NOT NULL REFERENCES districts(district_id),
+    name             VARCHAR(100) NOT NULL,
+    UNIQUE (district_id, name)
 );
 
 -- ---------------------------------------------------------------------
--- 3) Temizlenmiş ilanlar (modelin eğitildiği tablo)
+-- 3) Cleaned listings (the table the models are trained on)
 -- ---------------------------------------------------------------------
-CREATE TABLE ilanlar (
-    ilan_id           SERIAL PRIMARY KEY,
-    kaynak_no         INTEGER NOT NULL UNIQUE REFERENCES ham_ilanlar(kaynak_no),
-    mahalle_id        INTEGER NOT NULL REFERENCES mahalleler(mahalle_id),
-    mulk_tipi         VARCHAR(20) NOT NULL,              -- Daire / Residence
-    fiyat             NUMERIC(14,2) NOT NULL CHECK (fiyat > 0),
-    kira              NUMERIC(10,2) CHECK (kira > 0),    -- beyan edilen kira getirisi (yoksa NULL)
-    brut_m2           INTEGER NOT NULL CHECK (brut_m2 > 0),
-    net_m2            INTEGER CHECK (net_m2 > 0),
-    oda_sayisi        NUMERIC(3,1),                      -- 3.5+1 gibi değerler için ondalıklı
-    salon_sayisi      SMALLINT,
-    banyo_sayisi      SMALLINT,
-    bina_yasi         SMALLINT,                          -- aralıklar orta noktaya çevrildi
-    bina_kat_sayisi   SMALLINT,
-    kat_no            SMALLINT,                          -- bodrum/kot < 0, giriş = 0
-    kat_bilgisi       VARCHAR(30),                       -- orijinal metin (Çatı Dubleks vb.)
-    isitma_tipi       VARCHAR(30),
-    esya_durumu       VARCHAR(20),
-    kullanim_durumu   VARCHAR(30),                       -- Boş / Kiracı Oturuyor / Mülk Sahibi Oturuyor
-    yapi_durumu       VARCHAR(30),                       -- Sıfır / İkinci El / Yapım Aşamasında
-    tapu_durumu       VARCHAR(30),
-    yapi_tipi         VARCHAR(30),
-    site_icinde       BOOLEAN,
-    krediye_uygun     BOOLEAN,                           -- 'Bilinmiyor' -> NULL
-    takas             BOOLEAN,
-    ilan_tarihi       DATE,
-    guncelleme_tarihi DATE
+CREATE TABLE listings (
+    listing_id           SERIAL PRIMARY KEY,
+    source_row           INTEGER NOT NULL UNIQUE REFERENCES raw_listings(source_row),
+    neighborhood_id      INTEGER NOT NULL REFERENCES neighborhoods(neighborhood_id),
+    property_type        VARCHAR(20) NOT NULL,              -- Daire (apartment) / Residence
+    price                NUMERIC(14,2) NOT NULL CHECK (price > 0),
+    rent                 NUMERIC(10,2) CHECK (rent > 0),    -- declared monthly rental income (NULL if missing)
+    gross_m2             INTEGER NOT NULL CHECK (gross_m2 > 0),
+    net_m2               INTEGER CHECK (net_m2 > 0),
+    rooms                NUMERIC(3,1),                      -- decimal for values like 3.5+1
+    living_rooms         SMALLINT,
+    bathrooms            SMALLINT,
+    building_age         SMALLINT,                          -- age ranges mapped to their midpoint
+    building_floors      SMALLINT,
+    floor                SMALLINT,                          -- basement < 0, ground floor = 0
+    floor_label          VARCHAR(30),                       -- original text (e.g. Çatı Dubleks)
+    heating_type         VARCHAR(30),
+    furnishing           VARCHAR(20),
+    usage_status         VARCHAR(30),                       -- Boş / Kiracı Oturuyor / Mülk Sahibi Oturuyor
+    construction_status  VARCHAR(30),                       -- Sıfır / İkinci El / Yapım Aşamasında
+    title_status         VARCHAR(30),
+    structure_type       VARCHAR(30),
+    in_complex           BOOLEAN,                           -- inside a gated complex (site)
+    loan_eligible        BOOLEAN,                           -- 'Bilinmiyor' (unknown) -> NULL
+    swap                 BOOLEAN,
+    listed_date          DATE,
+    updated_date         DATE
 );
 
-CREATE INDEX idx_ilanlar_mahalle ON ilanlar(mahalle_id);
-CREATE INDEX idx_mahalleler_ilce ON mahalleler(ilce_id);
+CREATE INDEX idx_listings_neighborhood ON listings(neighborhood_id);
+CREATE INDEX idx_neighborhoods_district ON neighborhoods(district_id);
 
 -- ---------------------------------------------------------------------
--- 4) Model kayıtları, metrikler ve tahminler
+-- 4) Model registry, metrics and predictions
 -- ---------------------------------------------------------------------
-CREATE TABLE modeller (
-    model_id           SERIAL PRIMARY KEY,
-    model_adi          VARCHAR(50) NOT NULL,             -- Ridge, Lasso, LightGBM, CatBoost
-    hedef              VARCHAR(10) NOT NULL CHECK (hedef IN ('fiyat', 'kira')),
-    hiperparametreler  JSONB,
-    egitim_suresi_sn   NUMERIC(10,2),
-    egitim_zamani      TIMESTAMP NOT NULL DEFAULT now()
+CREATE TABLE models (
+    model_id         SERIAL PRIMARY KEY,
+    model_name       VARCHAR(50) NOT NULL,                  -- Ridge, Lasso, LightGBM, CatBoost
+    target           VARCHAR(10) NOT NULL CHECK (target IN ('price', 'rent')),
+    hyperparameters  JSONB,
+    train_seconds    NUMERIC(10,2),
+    trained_at       TIMESTAMP NOT NULL DEFAULT now()
 );
 
-CREATE TABLE metrikler (
-    metrik_id     SERIAL PRIMARY KEY,
-    model_id      INTEGER NOT NULL REFERENCES modeller(model_id) ON DELETE CASCADE,
-    veri_bolumu   VARCHAR(12) NOT NULL CHECK (veri_bolumu IN ('egitim', 'dogrulama', 'test')),
-    rmse          NUMERIC(16,2),
-    mae           NUMERIC(16,2),
-    mape          NUMERIC(8,4),
-    r2            NUMERIC(8,4),
-    kayit_zamani  TIMESTAMP NOT NULL DEFAULT now()
+CREATE TABLE metrics (
+    metric_id    SERIAL PRIMARY KEY,
+    model_id     INTEGER NOT NULL REFERENCES models(model_id) ON DELETE CASCADE,
+    split        VARCHAR(12) NOT NULL CHECK (split IN ('train', 'validation', 'test')),
+    rmse         NUMERIC(16,2),
+    mae          NUMERIC(16,2),
+    mape         NUMERIC(8,4),
+    r2           NUMERIC(8,4),
+    recorded_at  TIMESTAMP NOT NULL DEFAULT now()
 );
 
-CREATE TABLE tahminler (
-    tahmin_id     BIGSERIAL PRIMARY KEY,
-    model_id      INTEGER NOT NULL REFERENCES modeller(model_id) ON DELETE CASCADE,
-    ilan_id       INTEGER REFERENCES ilanlar(ilan_id),   -- arayüzden gelen tahminlerde NULL
-    kaynak        VARCHAR(12) NOT NULL CHECK (kaynak IN ('test', 'arayuz')),
-    girdi         JSONB,                                 -- arayüzde kullanıcının girdiği özellikler
-    tahmin        NUMERIC(14,2) NOT NULL,
-    gercek        NUMERIC(14,2),                         -- test setinde gerçek değer
-    tahmin_zamani TIMESTAMP NOT NULL DEFAULT now()
+CREATE TABLE predictions (
+    prediction_id  BIGSERIAL PRIMARY KEY,
+    model_id       INTEGER NOT NULL REFERENCES models(model_id) ON DELETE CASCADE,
+    listing_id     INTEGER REFERENCES listings(listing_id),   -- NULL for predictions made in the app
+    source         VARCHAR(12) NOT NULL CHECK (source IN ('test', 'app')),
+    inputs         JSONB,                                    -- features the user entered in the app
+    predicted      NUMERIC(14,2) NOT NULL,
+    actual         NUMERIC(14,2),                            -- true value (test set only)
+    predicted_at   TIMESTAMP NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_tahminler_model ON tahminler(model_id);
+CREATE INDEX idx_predictions_model ON predictions(model_id);
 
 -- ---------------------------------------------------------------------
--- 5) Model eğitiminde kullanılacak birleşik görünüm
+-- 5) Joined view used for model training
 -- ---------------------------------------------------------------------
-CREATE VIEW v_ilanlar AS
-SELECT i.*,
-       m.ad  AS mahalle,
-       c.ad  AS ilce
-FROM ilanlar i
-JOIN mahalleler m ON m.mahalle_id = i.mahalle_id
-JOIN ilceler    c ON c.ilce_id    = m.ilce_id;
+CREATE VIEW v_listings AS
+SELECT l.*,
+       n.name AS neighborhood,
+       d.name AS district
+FROM listings l
+JOIN neighborhoods n ON n.neighborhood_id = l.neighborhood_id
+JOIN districts     d ON d.district_id     = n.district_id;
