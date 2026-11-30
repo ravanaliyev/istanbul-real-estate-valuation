@@ -55,6 +55,11 @@ TEXT = {
     "net_m2": {"en": "Net area (m², 0 = unknown)", "tr": "Net alan (m², 0 = bilinmiyor)"},
     "rooms": {"en": "Rooms", "tr": "Oda sayısı"},
     "living_rooms": {"en": "Living rooms", "tr": "Salon sayısı"},
+    "layout": {"en": "Rooms + living rooms", "tr": "Oda + salon"},
+    "layout_help": {"en": "As written in Turkish listings: 2+1 = 2 rooms and 1 living room. "
+                          "Half rooms (e.g. 2.5+1) are small extra rooms.",
+                    "tr": "İlanlardaki gibi: 2+1 = 2 oda ve 1 salon. Buçuklu değerler (ör. 2.5+1) küçük ek odadır."},
+    "studio": {"en": "studio", "tr": "stüdyo"},
     "bathrooms": {"en": "Bathrooms", "tr": "Banyo sayısı"},
     "building_age": {"en": "Building age (years)", "tr": "Bina yaşı (yıl)"},
     "building_floors": {"en": "Floors in the building", "tr": "Binadaki kat sayısı"},
@@ -202,7 +207,18 @@ def load_options():
     neighborhoods = (df[["district", "neighborhood"]].drop_duplicates()
                      .assign(name=lambda d: d["neighborhood"].str.split(" / ").str[1]))
     medians = df[tm.NUMERIC].median()
+    # Room layouts as written in Turkish listings: "2+1" = 2 rooms + 1 living room (rooms, living_rooms)
+    layouts = df.groupby(["rooms", "living_rooms"], dropna=False).size()
+    options["layout"] = [(float(r), None if pd.isna(lv) else int(lv)) for (r, lv), n in layouts.items() if n >= 10]
     return options, neighborhoods, medians
+
+
+def layout_label(layout: tuple) -> str:
+    rooms, living = layout
+    if living is None:
+        return f"{rooms:g}+"
+    text_ = f"{rooms:g}+{living}"
+    return f"{text_} ({t('studio')})" if (rooms, living) == (1, 0) else text_
 
 
 def query(sql: str, **params) -> pd.DataFrame:
@@ -242,8 +258,9 @@ def tab_predict():
         st.subheader(t("size"))
         gross_m2 = st.number_input(t("gross_m2"), 30, 1000, int(medians["gross_m2"]), step=5, key="in_gross")
         net_m2 = st.number_input(t("net_m2"), 0, 1000, 0, step=5, key="in_net")
-        rooms = st.number_input(t("rooms"), 1.0, 10.0, 2.0, step=0.5, format="%.1f", key="in_rooms")  # 3.5+1 exists
-        living_rooms = st.number_input(t("living_rooms"), 0, 5, 1, key="in_living")
+        layouts = options["layout"]
+        rooms, living_rooms = st.selectbox(t("layout"), layouts, index=layouts.index((2.0, 1)),
+                                           format_func=layout_label, help=t("layout_help"), key="in_layout")
         bathrooms = st.number_input(t("bathrooms"), 0, 6, 1, key="in_bath")
     with c3:
         st.subheader(t("building"))
