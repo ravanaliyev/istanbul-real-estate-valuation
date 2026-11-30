@@ -1,0 +1,19 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Ortam / gizli bilgiler
+.env
+
+# macOS
+.DS_Store
+
+# Eğitilmiş modeller (yeniden üretilebilir)
+models/*.joblib
+models/*.pkl
+
+# Ders dokümanı (hocaya ait, repoda paylaşılmaz)
+*.docx
