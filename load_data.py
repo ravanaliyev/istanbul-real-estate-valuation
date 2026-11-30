@@ -4,7 +4,8 @@ HouseData.csv -> PostgreSQL
 1. Run schema.sql (all tables are recreated from scratch).
 2. Write the CSV as-is into `raw_listings`.
 3. Read the raw data back FROM THE DATABASE and clean it.
-4. Write the clean data into `districts`, `neighborhoods` and `listings`.
+4. Write the clean data into `districts`, `neighborhoods` and `listings`,
+   and every removed row / nulled value with its reason into `cleaning_log`.
 
 Usage:
     python load_data.py                         # HouseData.csv in the same folder
@@ -132,13 +133,37 @@ def yes_no(series: pd.Series, yes: str, no: str) -> pd.Series:
 # ----------------------------------------------------------------------
 # Cleaning
 # ----------------------------------------------------------------------
-def clean(raw: pd.DataFrame) -> pd.DataFrame:
+def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return (clean listings, cleaning log). The log has one row per dropped row or nulled value."""
     report = [("Raw listings", len(raw))]
+    log = []
 
-    # Exact duplicates (all columns identical except source_row)
+    def log_dropped(rows: pd.DataFrame, step: str, value_col: str | None = None, duplicate_of=None):
+        for i, sr in enumerate(rows["source_row"]):
+            log.append({"source_row": int(sr), "step": step, "action": "dropped", "column_name": None,
+                        "old_value": None if value_col is None else str(rows[value_col].iloc[i]),
+                        "duplicate_of": None if duplicate_of is None else int(duplicate_of.iloc[i])})
+
+    def drop_duplicates_logged(data: pd.DataFrame, cols: list, step: str) -> pd.DataFrame:
+        """Drop duplicates on `cols`, keep the first row of each group and log which row was kept."""
+        dup = data.duplicated(subset=cols, keep="first")
+        kept_row = data.groupby(cols, dropna=False)["source_row"].transform("first")
+        log_dropped(data[dup], step, duplicate_of=kept_row[dup])
+        return data[~dup]
+
+    # 1) Exact duplicates: every column identical except source_row
     content_cols = [c for c in raw.columns if c not in ("source_row", "loaded_at")]
-    raw = raw.drop_duplicates(subset=content_cols)
-    report.append(("After removing duplicates", len(raw)))
+    raw = drop_duplicates_logged(raw, content_cols, "exact_duplicate")
+    report.append(("After removing exact duplicates", len(raw)))
+
+    # 2) Near duplicates: the same listing re-posted, identical except the listing / update dates.
+    #    The most recently updated copy is kept.
+    date_cols = ["ad_creation_date", "ad_update_date"]
+    raw = raw.assign(_updated=parse_date(raw["ad_update_date"]))
+    raw = raw.sort_values(["_updated", "source_row"], ascending=[False, True], na_position="last")
+    raw = drop_duplicates_logged(raw, [c for c in content_cols if c not in date_cols], "near_duplicate")
+    raw = raw.drop(columns="_updated").sort_values("source_row")
+    report.append(("After removing re-posted listings", len(raw)))
 
     # Address: ['Anasayfa', 'Satılık Daire', 'İstanbul Satılık Daire', 'Adalar Satılık Daire', 'Maden Mahallesi Satılık Daire']
     address = raw["address"].apply(ast.literal_eval)
@@ -179,22 +204,36 @@ def clean(raw: pd.DataFrame) -> pd.DataFrame:
     df["updated_date"] = parse_date(raw["ad_update_date"]).values
 
     # --- Filters ---
-    df = df[df["property_type"].isin(KEPT_TYPES)]
+    bad = ~df["property_type"].isin(KEPT_TYPES)
+    log_dropped(df[bad], "not_apartment", "property_type")
+    df = df[~bad]
     report.append(("Apartments + residences only", len(df)))
 
-    df = df[df["price"].between(*PRICE_RANGE) & df["gross_m2"].between(*GROSS_M2_RANGE)]
+    bad_price = ~df["price"].between(*PRICE_RANGE)
+    bad_area = ~df["gross_m2"].between(*GROSS_M2_RANGE)
+    log_dropped(df[bad_price], "price_out_of_range", "price")
+    log_dropped(df[bad_area & ~bad_price], "gross_m2_out_of_range", "gross_m2")
+    df = df[~bad_price & ~bad_area]
     report.append(("Price / gross m² out of range removed", len(df)))
 
     price_per_m2 = df["price"] / df["gross_m2"]
     low, high = price_per_m2.quantile(PRICE_PER_M2_QUANTILES)
-    df = df[price_per_m2.between(low, high)]
+    bad = ~price_per_m2.between(low, high)
+    log_dropped(df[bad].assign(ppm2=price_per_m2[bad].round(0)), "price_per_m2_outlier", "ppm2")
+    df = df[~bad]
     report.append((f"Price per m² within {low:,.0f}-{high:,.0f} TL", len(df)))
 
+    def set_null(mask: pd.Series, col: str, step: str):
+        for sr, v in zip(df.loc[mask, "source_row"], df.loc[mask, col]):
+            log.append({"source_row": int(sr), "step": step, "action": "set_null", "column_name": col,
+                        "old_value": str(v), "duplicate_of": None})
+        df.loc[mask, col] = np.nan
+
     # Implausible net m² -> NULL (the row is kept)
-    df.loc[(df["net_m2"] > df["gross_m2"]) | (df["net_m2"] < 15), "net_m2"] = np.nan
+    set_null((df["net_m2"] > df["gross_m2"]) | (df["net_m2"] < 15), "net_m2", "net_m2_implausible")
 
     # Implausible rent -> NULL (the row stays for the price model)
-    df.loc[~df["rent"].between(*RENT_RANGE), "rent"] = np.nan
+    set_null(df["rent"].notna() & ~df["rent"].between(*RENT_RANGE), "rent", "rent_out_of_range")
 
     print("\nCleaning summary")
     print("-" * 56)
@@ -202,7 +241,7 @@ def clean(raw: pd.DataFrame) -> pd.DataFrame:
         print(f"{step:<44}{n:>10,}")
     print(f"{'Listings with rent information':<44}{df['rent'].notna().sum():>10,}")
     print("-" * 56)
-    return df.reset_index(drop=True)
+    return df.reset_index(drop=True), pd.DataFrame(log)
 
 
 # ----------------------------------------------------------------------
@@ -241,7 +280,7 @@ def main():
 
     # 3) Read the raw data back from the database and clean it
     raw = pd.read_sql("SELECT * FROM raw_listings ORDER BY source_row", engine)
-    cleaned = clean(raw)
+    cleaned, cleaning_log = clean(raw)
 
     # 4) districts -> neighborhoods -> listings
     with engine.begin() as c:
@@ -259,11 +298,16 @@ def main():
                                       for d, n in zip(cleaned["district"], cleaned["neighborhood"])]
         listings = cleaned.drop(columns=["district", "neighborhood"])
         listings.to_sql("listings", c, if_exists="append", index=False, method="multi", chunksize=2000)
+        cleaning_log.to_sql("cleaning_log", c, if_exists="append", index=False, method="multi", chunksize=2000)
 
     with engine.connect() as c:
         for table in ["raw_listings", "districts", "neighborhoods", "listings"]:
             n = c.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar()
             print(f"{table:<14}{n:>8,} rows")
+        print("\nCleaning log (cleaning_log table)")
+        for step, action, n in c.execute(text(
+                "SELECT step, action, COUNT(*) FROM cleaning_log GROUP BY step, action ORDER BY MIN(log_id)")):
+            print(f"  {step:<24}{action:<10}{n:>8,}")
     print("\nDone. For model training:  SELECT * FROM v_listings;")
 
 

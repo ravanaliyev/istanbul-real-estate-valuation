@@ -42,7 +42,8 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 | `raw_listings`  | The CSV exactly as it is, all columns as text (25,155 rows) |
 | `districts`     | 39 districts |
 | `neighborhoods` | 730 neighborhoods (each linked to a district) |
-| `listings`      | Cleaned apartment and residence listings (22,832 rows, 5,247 with rent) |
+| `listings`      | Cleaned apartment and residence listings (22,491 rows, 5,229 with rent) |
+| `cleaning_log`  | Every row removed and every value set to NULL during cleaning, with the reason |
 | `models`        | Every trained model: name, target (price / rent), hyperparameters |
 | `metrics`       | RMSE / MAE / MAPE / R² of each model per data split, with timestamp |
 | `predictions`   | Predictions from the test set and from the app, with timestamp |
@@ -51,6 +52,7 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 ## Cleaning rules
 
 - 171 exact duplicate listings were removed.
+- 362 re-posted listings were removed: identical in every field except the listing / update dates. The most recently updated copy was kept.
 - Only **apartments** (`Daire`) and **residences** were kept (villas, whole buildings, waterside mansions etc. were removed).
 - Price must be between 100 thousand and 100 million TL, gross area between 30 and 1,000 m².
 - The most extreme 0.5% of price per m² on each side were treated as outliers and removed.
@@ -58,6 +60,24 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 - Net m² larger than gross m², or below 15 m², was set to NULL.
 - Building age ranges were mapped to their midpoint (5-10 → 7, 21 and above → 25).
 - Floor labels were converted to numbers: basement < 0, entrance and garden floors = 0, roof floor = number of floors in the building.
+
+Each removed row and each nulled value is recorded in `cleaning_log` together with the step that removed it
+(and, for duplicates, the row that was kept). Summary:
+
+```sql
+SELECT step, action, COUNT(*) FROM cleaning_log GROUP BY step, action ORDER BY MIN(log_id);
+```
+
+| Step | Action | Rows |
+|---|---|---:|
+| exact_duplicate | dropped | 171 |
+| near_duplicate (re-posted listing) | dropped | 362 |
+| not_apartment | dropped | 1,853 |
+| price_out_of_range | dropped | 33 |
+| gross_m2_out_of_range | dropped | 19 |
+| price_per_m2_outlier | dropped | 226 |
+| net_m2_implausible | set to NULL | 49 |
+| rent_out_of_range | set to NULL | 167 |
 
 Category values (e.g. `usage_status`, `heating_type`) are kept in Turkish, exactly as they appear in the source data.
 

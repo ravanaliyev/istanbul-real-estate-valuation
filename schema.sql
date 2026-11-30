@@ -2,12 +2,12 @@
 -- Istanbul Real Estate Valuation & Rent Prediction - Database Schema
 -- PostgreSQL 14+
 --
--- Flow:  HouseData.csv -> raw_listings -> (cleaning) -> districts / neighborhoods / listings
+-- Flow:  HouseData.csv -> raw_listings -> (cleaning) -> districts / neighborhoods / listings (+ cleaning_log)
 --        listings -> (model training) -> models / metrics / predictions
 -- =====================================================================
 
 DROP VIEW  IF EXISTS v_listings;
-DROP TABLE IF EXISTS predictions, metrics, models, listings, neighborhoods, districts, raw_listings CASCADE;
+DROP TABLE IF EXISTS predictions, metrics, models, cleaning_log, listings, neighborhoods, districts, raw_listings CASCADE;
 
 -- ---------------------------------------------------------------------
 -- 1) Raw data: the CSV exactly as it is (every column stored as text)
@@ -102,6 +102,20 @@ CREATE TABLE listings (
 );
 
 CREATE INDEX idx_listings_neighborhood ON listings(neighborhood_id);
+
+-- Every row removed and every value set to NULL during cleaning, with the reason (for the report)
+CREATE TABLE cleaning_log (
+    log_id         SERIAL PRIMARY KEY,
+    source_row     INTEGER NOT NULL REFERENCES raw_listings(source_row),
+    step           VARCHAR(40) NOT NULL,      -- e.g. exact_duplicate, near_duplicate, price_out_of_range
+    action         VARCHAR(10) NOT NULL CHECK (action IN ('dropped', 'set_null')),
+    column_name    VARCHAR(40),               -- only for set_null
+    old_value      TEXT,                      -- the removed / nulled value
+    duplicate_of   INTEGER REFERENCES raw_listings(source_row),  -- the row that was kept (duplicates only)
+    logged_at      TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_cleaning_log_step ON cleaning_log(step);
 CREATE INDEX idx_neighborhoods_district ON neighborhoods(district_id);
 
 -- ---------------------------------------------------------------------
