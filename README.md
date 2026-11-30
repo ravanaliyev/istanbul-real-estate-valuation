@@ -27,6 +27,8 @@ and shown in a Streamlit app.
    python load_data.py
    python load_history.py
    python train_models.py
+   python tune_models.py      # hyperparameter search, ~10 minutes
+   python explain_models.py   # SHAP figures
    ```
 
    If LightGBM fails with `Library not loaded: libomp.dylib`, install OpenMP: `brew install libomp`.
@@ -129,6 +131,47 @@ FROM models m JOIN metrics x USING (model_id)
 WHERE x.split = 'test'
 ORDER BY m.target, x.rmse;
 ```
+
+## Hyperparameter tuning
+
+`tune_models.py` searches on the same split. Every candidate is trained on the training set and scored on the
+validation set (`PredefinedSplit`, RMSE on the log scale). The test set is only used once, after the search.
+
+- **Ridge / Lasso:** `GridSearchCV` over `alpha`
+- **LightGBM:** `RandomizedSearchCV`, 30 random combinations (trees, learning rate, leaves, sampling, regularisation)
+- **CatBoost:** the same random search, 12 combinations (written out with `ParameterSampler`, because
+  scikit-learn 1.9 cannot clone CatBoost models)
+
+Tuned models are stored as e.g. `LightGBM (tuned)` next to the baseline runs.
+
+| Target | Model | Test MAPE baseline → tuned | Test R² baseline → tuned |
+|---|---|---:|---:|
+| Price | Ridge | 27.0% → 27.0% | 0.788 → 0.788 |
+| Price | Lasso | 27.1% → 27.0% | 0.783 → 0.788 |
+| Price | **LightGBM** | 20.6% → **20.1%** | 0.877 → **0.885** |
+| Price | CatBoost | 21.6% → 21.7% | 0.854 → 0.845 |
+| Rent | Ridge | 23.4% → 23.3% | 0.605 → 0.612 |
+| Rent | Lasso | 23.4% → 23.3% | 0.609 → 0.608 |
+| Rent | LightGBM | 22.3% → 22.5% | 0.557 → 0.587 |
+| Rent | CatBoost | 21.8% → 21.8% | 0.607 → 0.614 |
+
+Tuning gives small gains: the baseline settings were already reasonable, and the rent data is small and noisy.
+Tuned LightGBM is the saved model for both targets (lowest validation RMSE).
+
+## Explainability (SHAP)
+
+`explain_models.py` refits the best tuned tree model of each target and explains its test-set predictions with SHAP.
+Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> − 1) × 100% change in the prediction.
+
+- **Price:** district, neighborhood and gross area matter most, followed by heating type, bathrooms and building age.
+- **Rent:** neighborhood, district and area again lead. **Usage status** has a clear effect: with all other features
+  as they are, homes with a tenant get about **7% lower** predicted rent, while empty and owner-occupied homes get
+  about 2–3% higher. The declared rent of empty homes is partly the seller's own estimate, so this shows the effect
+  of usage status on declared rent, not necessarily on market rent.
+
+| | |
+|---|---|
+| ![Price SHAP](figures/shap_summary_price.png) | ![Rent usage status](figures/rent_usage_status_effect.png) |
 
 ## Price change 2020 → 2022
 
