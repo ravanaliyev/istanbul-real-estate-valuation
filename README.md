@@ -176,7 +176,7 @@ Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> â
 
 ## Web app
 
-`streamlit run app.py` opens a web app with five tabs:
+`streamlit run app.py` opens a web app in English or Turkish (language switch in the sidebar) with five tabs:
 
 | Tab | What it shows | Database source |
 |---|---|---|

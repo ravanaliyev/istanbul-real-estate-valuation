@@ -8,6 +8,9 @@ Tabs
     Model comparison    test / validation metrics of every trained model (models + metrics)
     Explainability      SHAP figures from explain_models.py
 
+The interface is available in English and Turkish (language switch in the sidebar).
+All UI text lives in the TEXT dictionary below.
+
 Run:
     streamlit run app.py
 """
@@ -16,7 +19,6 @@ import json
 
 import altair as alt
 import joblib
-import numpy as np
 import pandas as pd
 import streamlit as st
 from catboost import CatBoostRegressor
@@ -26,8 +28,120 @@ import train_models as tm
 
 st.set_page_config(page_title="Istanbul Real Estate Valuation", page_icon="🏠", layout="wide")
 
-# Category values are stored in Turkish (as in the source data); show them in English
-LABELS = {
+# ----------------------------------------------------------------------
+# Translations
+# ----------------------------------------------------------------------
+LANGUAGES = {"en": "English", "tr": "Türkçe"}
+
+TEXT = {
+    "title": {"en": "🏠 Istanbul Real Estate Valuation & Rent Prediction",
+              "tr": "🏠 İstanbul Gayrimenkul Değerleme ve Kira Tahmini"},
+    "subtitle": {"en": "Regression models trained on 22,491 Istanbul apartment listings stored in PostgreSQL.",
+                 "tr": "PostgreSQL'de saklanan 22.491 İstanbul daire ilanı üzerinde eğitilmiş regresyon modelleri."},
+    "language": {"en": "Language", "tr": "Dil"},
+    "tabs": {"en": ["Predict", "Prediction history", "Price change 2020–2022", "Model comparison", "Explainability"],
+             "tr": ["Tahmin", "Tahmin geçmişi", "Fiyat değişimi 2020–2022", "Model karşılaştırma", "Açıklanabilirlik"]},
+    # Predict
+    "market_note": {"en": "Estimates reflect **2022 market conditions** (listings from late 2021 – early 2022).",
+                    "tr": "Tahminler **2022 piyasa koşullarına** göredir (2021 sonu – 2022 başı ilanları)."},
+    "location": {"en": "Location", "tr": "Konum"},
+    "size": {"en": "Size", "tr": "Büyüklük"},
+    "building": {"en": "Building", "tr": "Bina"},
+    "district": {"en": "District", "tr": "İlçe"},
+    "neighborhood": {"en": "Neighborhood", "tr": "Mahalle"},
+    "property_type": {"en": "Property type", "tr": "Mülk tipi"},
+    "in_complex": {"en": "Inside a gated complex", "tr": "Site içinde"},
+    "gross_m2": {"en": "Gross area (m²)", "tr": "Brüt alan (m²)"},
+    "net_m2": {"en": "Net area (m², 0 = unknown)", "tr": "Net alan (m², 0 = bilinmiyor)"},
+    "rooms": {"en": "Rooms", "tr": "Oda sayısı"},
+    "living_rooms": {"en": "Living rooms", "tr": "Salon sayısı"},
+    "bathrooms": {"en": "Bathrooms", "tr": "Banyo sayısı"},
+    "building_age": {"en": "Building age (years)", "tr": "Bina yaşı (yıl)"},
+    "building_floors": {"en": "Floors in the building", "tr": "Binadaki kat sayısı"},
+    "floor": {"en": "Floor (basement < 0, ground = 0)", "tr": "Bulunduğu kat (bodrum < 0, giriş = 0)"},
+    "heating_type": {"en": "Heating", "tr": "Isıtma"},
+    "more_details": {"en": "More details (optional)", "tr": "Diğer bilgiler (isteğe bağlı)"},
+    "usage_status": {"en": "Usage status", "tr": "Kullanım durumu"},
+    "furnishing": {"en": "Furnishing", "tr": "Eşya durumu"},
+    "construction_status": {"en": "Construction status", "tr": "Yapı durumu"},
+    "title_status": {"en": "Title status", "tr": "Tapu durumu"},
+    "structure_type": {"en": "Structure type", "tr": "Yapı tipi"},
+    "loan_eligible": {"en": "Eligible for a mortgage", "tr": "Krediye uygun"},
+    "swap": {"en": "Open to swap", "tr": "Takas"},
+    "estimate_button": {"en": "Estimate price and rent", "tr": "Fiyat ve kirayı tahmin et"},
+    "est_price": {"en": "Estimated price", "tr": "Tahmini fiyat"},
+    "est_rent": {"en": "Estimated monthly rent", "tr": "Tahmini aylık kira"},
+    "price_per_m2": {"en": "Price per m²", "tr": "m² fiyatı"},
+    "model": {"en": "Model", "tr": "Model"},
+    "result_note": {
+        "en": "Gross rental yield: {yield_:.1%} per year. Typical error on the test set: about ±20% for price "
+              "and ±22% for rent (MAPE). Both estimates were saved to the `predictions` table with a timestamp.",
+        "tr": "Brüt kira getirisi: yıllık %{yield_pct:.1f}. Test setindeki ortalama hata: fiyatta yaklaşık ±%20, "
+              "kirada ±%22 (MAPE). İki tahmin de zaman damgasıyla `predictions` tablosuna kaydedildi."},
+    # History
+    "no_history": {"en": "No estimates yet. Make one in the **Predict** tab.",
+                   "tr": "Henüz tahmin yok. **Tahmin** sekmesinden bir tahmin yapın."},
+    "history_note": {"en": "{n} most recent estimates made in the app (each estimate saves one price and one rent row).",
+                     "tr": "Arayüzde yapılan son {n} tahmin (her tahmin bir fiyat ve bir kira satırı kaydeder)."},
+    "col_time": {"en": "Time", "tr": "Zaman"},
+    "col_target": {"en": "Target", "tr": "Hedef"},
+    "col_prediction": {"en": "Prediction (TL)", "tr": "Tahmin (TL)"},
+    # Price change
+    "no_history_data": {"en": "No price history yet. Run `python load_history.py`.",
+                        "tr": "Fiyat geçmişi yok. `python load_history.py` komutunu çalıştırın."},
+    "median_change": {"en": "Median change across districts", "tr": "İlçelerdeki medyan değişim"},
+    "districts_compared": {"en": "Districts compared", "tr": "Karşılaştırılan ilçe"},
+    "districts_help": {"en": "Districts with at least 50 listings in both periods",
+                       "tr": "İki dönemde de en az 50 ilanı olan ilçeler"},
+    "listings": {"en": "Listings", "tr": "İlan sayısı"},
+    "change_title": {"en": "Change in median price per m², 2020 → 2022",
+                     "tr": "Medyan m² fiyatındaki değişim, 2020 → 2022"},
+    "change_axis": {"en": "Change (%)", "tr": "Değişim (%)"},
+    "ppm2_title": {"en": "Median price per m² (TL)", "tr": "Medyan m² fiyatı (TL)"},
+    "ppm2_axis": {"en": "TL per m²", "tr": "TL / m²"},
+    "period": {"en": "Period", "tr": "Dönem"},
+    "change_note": {"en": "Approximate comparison: the two periods come from different listing datasets. "
+                          "Single-district changes also depend on which homes were listed (e.g. many new residences).",
+                    "tr": "Yaklaşık karşılaştırma: iki dönem farklı ilan veri setlerinden geliyor. Tek ilçe "
+                          "düzeyindeki değişim, hangi evlerin ilana çıktığına da bağlıdır (ör. çok sayıda yeni rezidans)."},
+    # Models
+    "no_models": {"en": "No models yet. Run `python train_models.py`.",
+                  "tr": "Henüz model yok. `python train_models.py` komutunu çalıştırın."},
+    "target": {"en": "Target", "tr": "Hedef"},
+    "split": {"en": "Data split", "tr": "Veri bölümü"},
+    "price": {"en": "Price", "tr": "Fiyat"},
+    "rent": {"en": "Rent", "tr": "Kira"},
+    "test": {"en": "Test", "tr": "Test"},
+    "validation": {"en": "Validation", "tr": "Doğrulama"},
+    "train": {"en": "Train", "tr": "Eğitim"},
+    "chart": {"en": "Chart", "tr": "Grafik"},
+    "training_s": {"en": "Training (s)", "tr": "Eğitim süresi (sn)"},
+    "trained_at": {"en": "Trained at", "tr": "Eğitim zamanı"},
+    "hyperparameters": {"en": "Hyperparameters", "tr": "Hiperparametreler"},
+    "models_note": {"en": "All models use the same train / validation / test split (70 / 15 / 15, stratified by "
+                          "district). Lower RMSE, MAE and MAPE are better; higher R² is better.",
+                    "tr": "Tüm modeller aynı eğitim / doğrulama / test bölünmesini kullanır (70 / 15 / 15, ilçeye göre "
+                          "tabakalı). RMSE, MAE ve MAPE ne kadar düşükse, R² ne kadar yüksekse o kadar iyi."},
+    # Explainability
+    "no_figures": {"en": "No figures yet. Run `python explain_models.py`.",
+                   "tr": "Henüz grafik yok. `python explain_models.py` komutunu çalıştırın."},
+    "shap_intro": {"en": "SHAP shows how much each feature pushes a single prediction up or down. "
+                         "The models predict log(TL), so a SHAP value of 0.1 is roughly a 10% change.",
+                   "tr": "SHAP, her özelliğin tek bir tahmini ne kadar yukarı veya aşağı ittiğini gösterir. "
+                         "Modeller log(TL) tahmin ettiği için 0,1'lik bir SHAP değeri yaklaşık %10'luk bir etkidir."},
+    "shap_importance": {"en": "Global feature importance (mean |SHAP|)",
+                        "tr": "Genel özellik önemi (ortalama |SHAP|)"},
+    "shap_summary": {"en": "Every test listing: red = high feature value",
+                     "tr": "Her test ilanı: kırmızı = yüksek özellik değeri"},
+    "usage_title": {"en": "Effect of usage status on rent", "tr": "Kullanım durumunun kiraya etkisi"},
+    "usage_note": {"en": "With location and size unchanged, homes with a tenant get a lower predicted rent. "
+                         "Rents are declared by sellers: for empty homes they are partly the seller's own estimate.",
+                   "tr": "Konum ve büyüklük aynıyken kiracılı evlerde tahmini kira daha düşüktür. Kiralar ilan "
+                         "sahiplerinin beyanıdır: boş evlerde kısmen satıcının kendi tahminidir."},
+}
+
+# Category values are stored in Turkish (as in the source data); English labels for the English UI
+EN_LABELS = {
     "Daire": "Apartment", "Residence": "Residence",
     "Boş": "Empty", "Kiracı Oturuyor": "Tenant", "Mülk Sahibi Oturuyor": "Owner",
     "Eşyalı": "Furnished",
@@ -44,10 +158,20 @@ LABELS = {
     "Kütük": "Log", "Prefabrik": "Prefabricated",
     "True": "Yes", "False": "No", "Unknown": "Unknown",
 }
+TR_LABELS = {"Daire": "Daire", "True": "Evet", "False": "Hayır", "Unknown": "Bilinmiyor"}
+
+
+def lang() -> str:
+    return st.session_state.get("lang", "en")
+
+
+def t(key: str, **kwargs):
+    value = TEXT[key][lang()]
+    return value.format(**kwargs) if kwargs else value
 
 
 def label(value: str) -> str:
-    return LABELS.get(value, value)
+    return (EN_LABELS if lang() == "en" else TR_LABELS).get(value, value)
 
 
 # ----------------------------------------------------------------------
@@ -74,7 +198,7 @@ def load_model(target: str):
 def load_options():
     """Possible values for every input, taken from the cleaned listings."""
     df = tm.load_listings(get_engine())
-    options = {c: sorted(df[c].unique(), key=lambda v: (v == "Unknown", label(v))) for c in tm.CATEGORICAL}
+    options = {c: sorted(df[c].unique(), key=lambda v: (v == "Unknown", v)) for c in tm.CATEGORICAL}
     neighborhoods = (df[["district", "neighborhood"]].drop_duplicates()
                      .assign(name=lambda d: d["neighborhood"].str.split(" / ").str[1]))
     medians = df[tm.NUMERIC].median()
@@ -93,51 +217,52 @@ def save_prediction(model_id: int, inputs: dict, predicted: float):
                   {"m": model_id, "i": json.dumps(inputs, ensure_ascii=False), "p": round(predicted, 2)})
 
 
+def select(key: str, options: list, default: str | None = None, container=st):
+    """Selectbox for a categorical feature; the label and the shown values follow the language."""
+    index = options.index(default) if default in options else 0
+    return container.selectbox(t(key), options, index=index, format_func=label, key=f"in_{key}")
+
+
 # ----------------------------------------------------------------------
 # Tabs
 # ----------------------------------------------------------------------
 def tab_predict():
     options, neighborhoods, medians = load_options()
-    st.info("Estimates reflect **2022 market conditions** (listings from late 2021 – early 2022).")
+    st.info(t("market_note"))
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.subheader("Location")
-        district = st.selectbox("District", options["district"])
+        st.subheader(t("location"))
+        district = st.selectbox(t("district"), options["district"], key="in_district")
         nb = neighborhoods[neighborhoods["district"] == district].sort_values("name")
-        neighborhood = st.selectbox("Neighborhood", nb["name"])
-        property_type = st.selectbox("Property type", options["property_type"], format_func=label)
-        in_complex = st.selectbox("Inside a gated complex", options["in_complex"], format_func=label)
+        neighborhood = st.selectbox(t("neighborhood"), nb["name"], key="in_neighborhood")
+        property_type = select("property_type", options["property_type"])
+        in_complex = select("in_complex", options["in_complex"])
     with c2:
-        st.subheader("Size")
-        gross_m2 = st.number_input("Gross area (m²)", 30, 1000, int(medians["gross_m2"]), step=5)
-        net_m2 = st.number_input("Net area (m², 0 = unknown)", 0, 1000, 0, step=5)
-        rooms = st.number_input("Rooms", 1.0, 10.0, 2.0, step=0.5)
-        living_rooms = st.number_input("Living rooms", 0, 5, 1)
-        bathrooms = st.number_input("Bathrooms", 0, 6, 1)
+        st.subheader(t("size"))
+        gross_m2 = st.number_input(t("gross_m2"), 30, 1000, int(medians["gross_m2"]), step=5, key="in_gross")
+        net_m2 = st.number_input(t("net_m2"), 0, 1000, 0, step=5, key="in_net")
+        rooms = st.number_input(t("rooms"), 1.0, 10.0, 2.0, step=0.5, format="%.1f", key="in_rooms")  # 3.5+1 exists
+        living_rooms = st.number_input(t("living_rooms"), 0, 5, 1, key="in_living")
+        bathrooms = st.number_input(t("bathrooms"), 0, 6, 1, key="in_bath")
     with c3:
-        st.subheader("Building")
-        building_age = st.number_input("Building age (years)", 0, 100, 10)
-        building_floors = st.number_input("Floors in the building", 1, 70, 5)
-        floor = st.number_input("Floor (basement < 0, ground = 0)", -3, 70, 2)
-        heating_type = st.selectbox("Heating", options["heating_type"], format_func=label,
-                                    index=options["heating_type"].index("Kombi Doğalgaz"))
+        st.subheader(t("building"))
+        building_age = st.number_input(t("building_age"), 0, 100, 10, key="in_age")
+        building_floors = st.number_input(t("building_floors"), 1, 70, 5, key="in_bfloors")
+        floor = st.number_input(t("floor"), -3, 70, 2, key="in_floor")
+        heating_type = select("heating_type", options["heating_type"], "Kombi Doğalgaz")
 
-    with st.expander("More details (optional)"):
+    with st.expander(t("more_details")):
         d1, d2, d3 = st.columns(3)
-        usage_status = d1.selectbox("Usage status", options["usage_status"], format_func=label)
-        furnishing = d1.selectbox("Furnishing", options["furnishing"], format_func=label)
-        construction_status = d2.selectbox("Construction status", options["construction_status"], format_func=label,
-                                           index=options["construction_status"].index("Unknown"))
-        title_status = d2.selectbox("Title status", options["title_status"], format_func=label,
-                                    index=options["title_status"].index("Unknown"))
-        structure_type = d3.selectbox("Structure type", options["structure_type"], format_func=label,
-                                      index=options["structure_type"].index("Unknown"))
-        loan_eligible = d3.selectbox("Eligible for a mortgage", options["loan_eligible"], format_func=label)
-        swap = d3.selectbox("Open to swap", options["swap"], format_func=label,
-                            index=options["swap"].index("Unknown"))
+        usage_status = select("usage_status", options["usage_status"], container=d1)
+        furnishing = select("furnishing", options["furnishing"], container=d1)
+        construction_status = select("construction_status", options["construction_status"], "Unknown", d2)
+        title_status = select("title_status", options["title_status"], "Unknown", d2)
+        structure_type = select("structure_type", options["structure_type"], "Unknown", d3)
+        loan_eligible = select("loan_eligible", options["loan_eligible"], container=d3)
+        swap = select("swap", options["swap"], "Unknown", d3)
 
-    if not st.button("Estimate price and rent", type="primary"):
+    if not st.button(t("estimate_button"), type="primary"):
         return
 
     inputs = {
@@ -162,12 +287,11 @@ def tab_predict():
     price, price_meta = results["price"]
     rent, rent_meta = results["rent"]
     m1, m2, m3 = st.columns(3)
-    m1.metric("Estimated price", f"{price:,.0f} TL", help=f"Model: {price_meta['model_name']}")
-    m2.metric("Estimated monthly rent", f"{rent:,.0f} TL", help=f"Model: {rent_meta['model_name']}")
-    m3.metric("Price per m²", f"{price / gross_m2:,.0f} TL")
-    st.caption(f"Gross rental yield: {rent * 12 / price:.1%} per year. "
-               "Typical error on the test set: about ±20% for price and ±22% for rent (MAPE). "
-               "Both estimates were saved to the `predictions` table with a timestamp.")
+    m1.metric(t("est_price"), f"{price:,.0f} TL", help=f"{t('model')}: {price_meta['model_name']}")
+    m2.metric(t("est_rent"), f"{rent:,.0f} TL", help=f"{t('model')}: {rent_meta['model_name']}")
+    m3.metric(t("price_per_m2"), f"{price / gross_m2:,.0f} TL")
+    yield_ = rent * 12 / price
+    st.caption(t("result_note", yield_=yield_, yield_pct=yield_ * 100))
 
 
 def tab_history():
@@ -180,33 +304,37 @@ def tab_history():
         ORDER BY p.predicted_at DESC
         LIMIT 200""")
     if df.empty:
-        st.write("No estimates yet. Make one in the **Predict** tab.")
+        st.write(t("no_history"))
         return
     df["neighborhood"] = df["neighborhood"].str.split(" / ").str[1]
-    st.write(f"{len(df)} most recent estimates made in the app (each estimate saves one price and one rent row).")
+    df["target"] = df["target"].map(t)
+    st.write(t("history_note", n=len(df)))
     st.dataframe(df, hide_index=True, width="stretch",
-                 column_config={"predicted_at": st.column_config.DatetimeColumn("Time", format="YYYY-MM-DD HH:mm:ss"),
-                                "predicted": st.column_config.NumberColumn("Prediction (TL)", format="%,.0f")})
+                 column_config={"predicted_at": st.column_config.DatetimeColumn(t("col_time"),
+                                                                                format="YYYY-MM-DD HH:mm:ss"),
+                                "target": t("col_target"), "model_name": t("model"),
+                                "district": t("district"), "neighborhood": t("neighborhood"),
+                                "gross_m2": t("gross_m2"), "rooms": t("rooms"),
+                                "predicted": st.column_config.NumberColumn(t("col_prediction"), format="%,.0f")})
     st.code("SELECT * FROM predictions WHERE source = 'app' ORDER BY predicted_at DESC;", language="sql")
 
 
 def tab_price_change():
     df = query("SELECT * FROM v_district_price_change ORDER BY change_pct DESC")
     if df.empty:
-        st.warning("No price history yet. Run `python load_history.py`.")
+        st.warning(t("no_history_data"))
         return
     df = df.astype({"median_2020": float, "median_2022": float, "change_pct": float})
     totals = query("SELECT period, SUM(listing_count) AS n FROM district_price_history GROUP BY period")
 
     c1, c2, c3 = st.columns(3)
-    c1.metric("Median change across districts", f"{df['change_pct'].median():+.0f}%")
-    c2.metric("Districts compared", len(df), help="Districts with at least 50 listings in both periods")
-    c3.metric("Listings", " / ".join(f"{int(n):,}" for n in totals.sort_values('period')['n']),
-              help="2020 / 2022")
+    c1.metric(t("median_change"), f"{df['change_pct'].median():+.0f}%")
+    c2.metric(t("districts_compared"), len(df), help=t("districts_help"))
+    c3.metric(t("listings"), " / ".join(f"{int(n):,}" for n in totals.sort_values("period")["n"]), help="2020 / 2022")
 
-    st.subheader("Change in median price per m², 2020 → 2022")
+    st.subheader(t("change_title"))
     chart = alt.Chart(df).mark_bar().encode(
-        x=alt.X("change_pct:Q", title="Change (%)"),
+        x=alt.X("change_pct:Q", title=t("change_axis")),
         y=alt.Y("district:N", sort="-x", title=None),
         color=alt.Color("change_pct:Q", scale=alt.Scale(scheme="blues"), legend=None),
         tooltip=["district", alt.Tooltip("median_2020:Q", format=",.0f"),
@@ -214,20 +342,19 @@ def tab_price_change():
     ).properties(height=26 * len(df))
     st.altair_chart(chart, width="stretch")
 
-    st.subheader("Median price per m² (TL)")
+    st.subheader(t("ppm2_title"))
     long = df.melt(id_vars="district", value_vars=["median_2020", "median_2022"],
                    var_name="period", value_name="price_per_m2")
     long["period"] = long["period"].str[-4:]
     chart2 = alt.Chart(long).mark_bar().encode(
         y=alt.Y("district:N", sort=alt.EncodingSortField("price_per_m2", op="max", order="descending"), title=None),
-        x=alt.X("price_per_m2:Q", title="TL per m²"),
-        color=alt.Color("period:N", title="Period"),
+        x=alt.X("price_per_m2:Q", title=t("ppm2_axis")),
+        color=alt.Color("period:N", title=t("period")),
         yOffset="period:N",
         tooltip=["district", "period", alt.Tooltip("price_per_m2:Q", format=",.0f")],
     ).properties(height=34 * len(df))
     st.altair_chart(chart2, width="stretch")
-    st.caption("Approximate comparison: the two periods come from different listing datasets. "
-               "Single-district changes also depend on which homes were listed (e.g. many new residences).")
+    st.caption(t("change_note"))
     st.dataframe(df, hide_index=True, width="stretch")
 
 
@@ -239,65 +366,67 @@ def tab_models():
         FROM models m JOIN metrics x USING (model_id)
         ORDER BY m.target, m.model_name, x.split, m.trained_at DESC""")
     if df.empty:
-        st.warning("No models yet. Run `python train_models.py`.")
+        st.warning(t("no_models"))
         return
     df[["rmse", "mae", "mape", "r2"]] = df[["rmse", "mae", "mape", "r2"]].astype(float)
 
     c1, c2 = st.columns(2)
-    target = c1.radio("Target", ["price", "rent"], horizontal=True, format_func=str.capitalize)
-    split = c2.radio("Data split", ["test", "validation", "train"], horizontal=True, format_func=str.capitalize)
+    target = c1.radio(t("target"), ["price", "rent"], horizontal=True, format_func=t, key="m_target")
+    split = c2.radio(t("split"), ["test", "validation", "train"], horizontal=True, format_func=t, key="m_split")
     view = df[(df["target"] == target) & (df["split"] == split)].sort_values("rmse")
 
     st.dataframe(view[["model", "rmse", "mae", "mape", "r2", "train_seconds", "trained_at"]],
                  hide_index=True, width="stretch",
-                 column_config={"rmse": st.column_config.NumberColumn("RMSE (TL)", format="%,.0f"),
+                 column_config={"model": t("model"),
+                                "rmse": st.column_config.NumberColumn("RMSE (TL)", format="%,.0f"),
                                 "mae": st.column_config.NumberColumn("MAE (TL)", format="%,.0f"),
                                 "mape": st.column_config.NumberColumn("MAPE (%)", format="%.1f"),
                                 "r2": st.column_config.NumberColumn("R²", format="%.3f"),
-                                "train_seconds": st.column_config.NumberColumn("Training (s)", format="%.1f"),
-                                "trained_at": st.column_config.DatetimeColumn("Trained at", format="YYYY-MM-DD HH:mm")})
+                                "train_seconds": st.column_config.NumberColumn(t("training_s"), format="%.1f"),
+                                "trained_at": st.column_config.DatetimeColumn(t("trained_at"),
+                                                                              format="YYYY-MM-DD HH:mm")})
 
-    metric = st.selectbox("Chart", ["mape", "r2", "mae", "rmse"],
-                          format_func={"mape": "MAPE (%)", "r2": "R²", "mae": "MAE (TL)", "rmse": "RMSE (TL)"}.get)
+    names = {"mape": "MAPE (%)", "r2": "R²", "mae": "MAE (TL)", "rmse": "RMSE (TL)"}
+    metric = st.selectbox(t("chart"), list(names), format_func=names.get, key="m_metric")
     chart = alt.Chart(view).mark_bar().encode(
-        x=alt.X(f"{metric}:Q", title=metric.upper()),
+        x=alt.X(f"{metric}:Q", title=names[metric]),
         y=alt.Y("model:N", sort="x" if metric != "r2" else "-x", title=None),
         color=alt.Color("model:N", legend=None),
         tooltip=["model", alt.Tooltip(f"{metric}:Q", format=",.3f")],
     ).properties(height=40 * len(view))
     st.altair_chart(chart, width="stretch")
 
-    with st.expander("Hyperparameters"):
+    with st.expander(t("hyperparameters")):
         for r in view.itertuples():
             st.write(f"**{r.model}**")
             st.json(r.hyperparameters, expanded=False)
-    st.caption("All models use the same train / validation / test split (70 / 15 / 15, stratified by district). "
-               "Lower RMSE, MAE and MAPE are better; higher R² is better.")
+    st.caption(t("models_note"))
 
 
 def tab_explain():
     figs = tm.BASE_DIR / "figures"
     if not any(figs.glob("*.png")):
-        st.warning("No figures yet. Run `python explain_models.py`.")
+        st.warning(t("no_figures"))
         return
-    st.write("SHAP shows how much each feature pushes a single prediction up or down. "
-             "The models predict log(TL), so a SHAP value of 0.1 is roughly a 10% change.")
-    target = st.radio("Model", ["price", "rent"], horizontal=True, format_func=str.capitalize, key="shap_target")
+    st.write(t("shap_intro"))
+    target = st.radio(t("model"), ["price", "rent"], horizontal=True, format_func=t, key="shap_target")
     c1, c2 = st.columns(2)
-    c1.image(str(figs / f"shap_importance_{target}.png"), caption="Global feature importance (mean |SHAP|)")
-    c2.image(str(figs / f"shap_summary_{target}.png"), caption="Every test listing: red = high feature value")
+    c1.image(str(figs / f"shap_importance_{target}.png"), caption=t("shap_importance"))
+    c2.image(str(figs / f"shap_summary_{target}.png"), caption=t("shap_summary"))
     if target == "rent":
-        st.subheader("Effect of usage status on rent")
+        st.subheader(t("usage_title"))
         st.image(str(figs / "rent_usage_status_effect.png"))
-        st.caption("With location and size unchanged, homes with a tenant get a lower predicted rent. "
-                   "Rents are declared by sellers: for empty homes they are partly the seller's own estimate.")
+        st.caption(t("usage_note"))
 
 
 # ----------------------------------------------------------------------
-st.title("🏠 Istanbul Real Estate Valuation & Rent Prediction")
-st.caption("Regression models trained on 22,491 Istanbul apartment listings stored in PostgreSQL.")
+with st.sidebar:
+    st.radio("🌐 Language / Dil", list(LANGUAGES), format_func=LANGUAGES.get, key="lang", horizontal=True)
 
-tabs = st.tabs(["Predict", "Prediction history", "Price change 2020–2022", "Model comparison", "Explainability"])
+st.title(t("title"))
+st.caption(t("subtitle"))
+
+tabs = st.tabs(t("tabs"))
 with tabs[0]:
     tab_predict()
 with tabs[1]:
