@@ -4,10 +4,15 @@
 --
 -- Flow:  HouseData.csv -> raw_listings -> (cleaning) -> districts / neighborhoods / listings (+ cleaning_summary)
 --        listings -> (model training) -> models / metrics / predictions
+--        istanbul_house_prices_202x.csv -> raw_listings_2020 -> district_price_history (load_history.py)
+--
+-- NOTE: load_data.py runs this file, so it empties EVERY table (including model results
+--       and price history). Run load_history.py again after load_data.py.
 -- =====================================================================
 
-DROP VIEW  IF EXISTS v_listings;
-DROP TABLE IF EXISTS predictions, metrics, models, cleaning_summary, listings, neighborhoods, districts, raw_listings CASCADE;
+DROP VIEW  IF EXISTS v_listings, v_district_price_change;
+DROP TABLE IF EXISTS district_price_history, raw_listings_2020,
+                     predictions, metrics, models, cleaning_summary, listings, neighborhoods, districts, raw_listings CASCADE;
 
 -- ---------------------------------------------------------------------
 -- 1) Raw data: the CSV exactly as it is (every column stored as text)
@@ -161,3 +166,56 @@ SELECT l.*,
 FROM listings l
 JOIN neighborhoods n ON n.neighborhood_id = l.neighborhood_id
 JOIN districts     d ON d.district_id     = n.district_id;
+
+-- ---------------------------------------------------------------------
+-- 6) Price history: 2020 listings and district-level price per m² over time
+--    (filled by load_history.py)
+-- ---------------------------------------------------------------------
+CREATE TABLE raw_listings_2020 (
+    source_row         INTEGER PRIMARY KEY,   -- row number in the CSV
+    district           TEXT,
+    neighborhood       TEXT,
+    price              TEXT,                  -- e.g. ' 850.000 TL' (dot = thousands separator)
+    ad_date            TEXT,                  -- dd.mm.yyyy
+    gross_m2           TEXT,
+    net_m2             TEXT,
+    number_of_rooms    TEXT,
+    building_age       TEXT,
+    floor_location     TEXT,
+    number_of_floors   TEXT,
+    heating            TEXT,
+    bathrooms          TEXT,
+    balcony            TEXT,
+    furnished          TEXT,
+    using_status       TEXT,
+    available_for_loan TEXT,
+    from_who           TEXT,
+    swap               TEXT,
+    pick_up_date       TEXT,
+    loaded_at          TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE TABLE district_price_history (
+    district_id          INTEGER NOT NULL REFERENCES districts(district_id),
+    period               VARCHAR(7) NOT NULL,          -- data snapshot, e.g. '2020-01', '2022-02'
+    median_price_per_m2  NUMERIC(12,2) NOT NULL,       -- TL per gross m²
+    listing_count        INTEGER NOT NULL,
+    source               VARCHAR(30) NOT NULL,         -- table the figure was computed from
+    PRIMARY KEY (district_id, period)
+);
+
+-- District price change between the two periods.
+-- Only districts with at least 50 listings in BOTH periods are compared.
+CREATE VIEW v_district_price_change AS
+SELECT d.name                                   AS district,
+       a.median_price_per_m2                    AS median_2020,
+       b.median_price_per_m2                    AS median_2022,
+       ROUND(100 * (b.median_price_per_m2 / a.median_price_per_m2 - 1), 1) AS change_pct,
+       a.listing_count                          AS listings_2020,
+       b.listing_count                          AS listings_2022
+FROM district_price_history a
+JOIN district_price_history b ON b.district_id = a.district_id AND b.period = '2022-02'
+JOIN districts d              ON d.district_id = a.district_id
+WHERE a.period = '2020-01'
+  AND a.listing_count >= 50
+  AND b.listing_count >= 50;

@@ -25,10 +25,15 @@ and shown in a Streamlit app.
    source venv/bin/activate
    pip install -r requirements.txt
    python load_data.py
+   python load_history.py
    ```
 
 `load_data.py` creates the `emlak` database if it does not exist, builds the tables from scratch and loads the data.
-**Every run drops and recreates all tables**, including stored model results.
+**Every run drops and recreates all tables**, including stored model results and price history,
+so run `load_history.py` again after it.
+
+`load_history.py` loads the 2020 listings and computes the district-level price change (see below).
+It only replaces its own tables and can be re-run at any time.
 
 If you are not using Postgres.app (different user name or password):
 ```bash
@@ -48,6 +53,9 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 | `metrics`       | RMSE / MAE / MAPE / R² of each model per data split, with timestamp |
 | `predictions`   | Predictions from the test set and from the app, with timestamp |
 | `v_listings`    | View: listings + neighborhood and district names (used for model training) |
+| `raw_listings_2020` | The 2020 CSV as text (first 18 columns + pick-up date, 27,843 rows) |
+| `district_price_history` | Median price per m² and listing count per district and period |
+| `v_district_price_change` | View: 2020 vs 2022 change per district (districts with ≥ 50 listings in both periods) |
 
 ## Cleaning rules
 
@@ -83,6 +91,28 @@ FROM cleaning_summary ORDER BY step_no;
 | 9 | Yearly rent above 20% of the price | set to NULL | 13 | 22,491 |
 
 Category values (e.g. `usage_status`, `heating_type`) are kept in Turkish, exactly as they appear in the source data.
+
+## Price change 2020 → 2022
+
+`load_history.py` cleans the 2020 listings (exact duplicates removed, price 50 thousand – 100 million TL,
+gross area 30 – 1,000 m², extreme 0.5% of price per m² on each side removed) and compares them with the cleaned 2022 listings.
+
+| Check | Result |
+|---|---|
+| Median price per m², all listings | 3,640 TL → 10,353 TL (**+184%**) |
+| Like-for-like: same district + number of rooms + building-age group | **+186%** |
+| Districts compared (≥ 50 listings in both periods) | 35 (Adalar, Beykoz, Çatalca, Şile excluded) |
+| Rank correlation of district prices, 2020 vs 2022 (Spearman) | 0.90 |
+
+The like-for-like figure is close to the raw one, so the increase is not caused by a different mix of homes.
+For comparison, the CBRT (TCMB) House Price Index for Istanbul rose roughly 2.3–2.7× over the same period;
+listing prices tend to react faster than appraisal values. The two datasets come from different sources,
+so this is an approximate comparison. Single-district figures are more sensitive to the housing mix
+(e.g. Zeytinburnu: 21% of its 2022 listings are residences).
+
+```sql
+SELECT * FROM v_district_price_change ORDER BY change_pct DESC;
+```
 
 ## Data
 
