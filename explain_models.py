@@ -16,8 +16,6 @@ Figures are written to figures/:
 Run train_models.py and tune_models.py first.
 """
 
-import json
-
 import matplotlib
 
 matplotlib.use("Agg")
@@ -30,34 +28,35 @@ from lightgbm import LGBMRegressor
 from sqlalchemy import create_engine, text
 
 import train_models as tm
+from config import BASE_DIR, DB_URL, FIG_DIR
 
-FIG_DIR = tm.BASE_DIR / "figures"
 TREE_MODELS = {"LightGBM (tuned)": LGBMRegressor, "CatBoost (tuned)": CatBoostRegressor}
 USAGE_LABELS = {"Boş": "Empty", "Kiracı Oturuyor": "Tenant", "Mülk Sahibi Oturuyor": "Owner"}
 
 
 def best_tree_model(engine, target):
     """Latest tuned LightGBM / CatBoost run with the lowest validation RMSE."""
-    row = engine.connect().execute(text("""
-        SELECT DISTINCT ON (m.model_name) m.model_id, m.model_name, m.hyperparameters, x.rmse
-        FROM models m JOIN metrics x USING (model_id)
-        WHERE m.target = :t AND x.split = 'validation' AND m.model_name = ANY(:names)
-        ORDER BY m.model_name, m.trained_at DESC"""), {"t": target, "names": list(TREE_MODELS)}).all()
-    if not row:
+    with engine.connect() as c:
+        rows = c.execute(text("""
+            SELECT DISTINCT ON (m.model_name) m.model_id, m.model_name, m.hyperparameters, x.rmse
+            FROM models m JOIN metrics x USING (model_id)
+            WHERE m.target = :t AND x.split = 'validation' AND m.model_name = ANY(:names)
+            ORDER BY m.model_name, m.trained_at DESC"""), {"t": target, "names": list(TREE_MODELS)}).all()
+    if not rows:
         raise SystemExit("No tuned tree models found. Run tune_models.py first.")
-    return min(row, key=lambda r: r.rmse)
+    return min(rows, key=lambda r: r.rmse)
 
 
 def refit(name, params, X_tr, y_tr):
     params = {k: v for k, v in params.items() if k not in ("search", "best_iteration")}
     if name.startswith("LightGBM"):
-        cats = {c: sorted(X_tr[c].unique()) for c in tm.CATEGORICAL + tm.HIGH_CARDINALITY}
+        cats = tm.category_map(X_tr)
         model = LGBMRegressor(**params, subsample_freq=1, random_state=tm.RANDOM_STATE, verbose=-1)
         model.fit(tm.as_category(X_tr, cats), y_tr)
         model.category_map_ = cats
     else:
         model = CatBoostRegressor(**params, loss_function="RMSE", random_seed=tm.RANDOM_STATE, verbose=0,
-                                  cat_features=tm.CATEGORICAL + tm.HIGH_CARDINALITY)
+                                  cat_features=tm.CAT_FEATURES)
         model.fit(X_tr, y_tr)
     return model
 
@@ -67,8 +66,7 @@ def shap_values(model, X):
         X = tm.as_category(X, model.category_map_)
         return shap.TreeExplainer(model).shap_values(X)
     # CatBoost computes exact SHAP values itself; the last column is the base value
-    return model.get_feature_importance(Pool(X, cat_features=tm.CATEGORICAL + tm.HIGH_CARDINALITY),
-                                        type="ShapValues")[:, :-1]
+    return model.get_feature_importance(Pool(X, cat_features=tm.CAT_FEATURES), type="ShapValues")[:, :-1]
 
 
 def plot_importance(sv, target, model_name):
@@ -86,7 +84,7 @@ def plot_importance(sv, target, model_name):
 def plot_summary(sv, X, target, model_name):
     # Categories are shown by their code for the colour scale; numeric features keep their values
     Xn = X.copy()
-    for c in tm.CATEGORICAL + tm.HIGH_CARDINALITY:
+    for c in tm.CAT_FEATURES:
         Xn[c] = Xn[c].astype("category").cat.codes
     shap.summary_plot(sv, Xn, show=False, max_display=15)
     plt.title(f"SHAP summary - {target} model ({model_name})")
@@ -125,15 +123,14 @@ def plot_usage_status(sv, X, rents, model_name):
 
 def main():
     FIG_DIR.mkdir(exist_ok=True)
-    engine = create_engine(tm.DB_URL)
+    engine = create_engine(DB_URL)
     listings = tm.load_listings(engine)
 
     for target in ["price", "rent"]:
         data = listings[listings[target].notna()]
         train, _, test = tm.split(data)
         row = best_tree_model(engine, target)
-        params = row.hyperparameters if isinstance(row.hyperparameters, dict) else json.loads(row.hyperparameters)
-        model = refit(row.model_name, params, train[tm.FEATURES], np.log1p(train[target]))
+        model = refit(row.model_name, row.hyperparameters, train[tm.FEATURES], np.log1p(train[target]))
 
         X = test[tm.FEATURES]
         sv = shap_values(model, X)
@@ -154,7 +151,7 @@ def main():
             for k, v in raw.items():
                 print(f"  {k:<8}{v:,.0f} TL")
 
-    print(f"\nFigures saved to {FIG_DIR.relative_to(tm.BASE_DIR)}/")
+    print(f"\nFigures saved to {FIG_DIR.relative_to(BASE_DIR)}/")
 
 
 if __name__ == "__main__":

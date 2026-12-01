@@ -17,9 +17,10 @@ Usage:
 """
 
 import argparse
-import time
+from functools import partial
 
 import numpy as np
+import pandas as pd
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
 from scipy.stats import loguniform, randint, uniform
@@ -28,6 +29,7 @@ from sklearn.model_selection import GridSearchCV, ParameterSampler, PredefinedSp
 from sqlalchemy import create_engine
 
 import train_models as tm
+from config import DB_URL
 
 N_ITER = {"LightGBM": 30, "CatBoost": 12}   # random combinations tried per target
 
@@ -57,7 +59,7 @@ SEARCHES = {
     "CatBoost": dict(
         kind="random",
         estimator=lambda: CatBoostRegressor(loss_function="RMSE", random_seed=tm.RANDOM_STATE, verbose=0,
-                                            cat_features=tm.CATEGORICAL + tm.HIGH_CARDINALITY),
+                                            cat_features=tm.CAT_FEATURES),
         params={"iterations": randint(500, 2500),
                 "learning_rate": loguniform(0.02, 0.15),
                 "depth": randint(4, 9),
@@ -69,10 +71,11 @@ SEARCHES = {
 def search(name, X_tr, y_tr, X_val, y_val):
     """Search on train -> validation, then refit the best settings on train only."""
     spec = SEARCHES[name]
+    y_tr, y_val = np.asarray(y_tr), np.asarray(y_val)
     if name == "LightGBM":
-        cats = {c: sorted(X_tr[c].unique()) for c in tm.CATEGORICAL + tm.HIGH_CARDINALITY}
+        cats = tm.category_map(X_tr)
         X_tr, X_val = tm.as_category(X_tr, cats), tm.as_category(X_val, cats)
-    X = tm.pd.concat([X_tr, X_val])
+    X = pd.concat([X_tr, X_val])
     y = np.concatenate([y_tr, y_val])
     fold = PredefinedSplit(np.r_[np.full(len(X_tr), -1), np.zeros(len(X_val))])  # -1 = train only
 
@@ -98,6 +101,7 @@ def search(name, X_tr, y_tr, X_val, y_val):
     params = {k.replace("model__", ""): (float(v) if isinstance(v, (float, np.floating)) else int(v)
                                         if isinstance(v, (int, np.integer)) else v)
               for k, v in best_params.items()}
+    print(f"          best params: {params}")
     params["search"] = f"{method}, {len(candidates)} candidates, scored on validation RMSE (log scale)"
     return model, params
 
@@ -107,37 +111,11 @@ def main():
     ap.add_argument("--target", choices=["price", "rent"])
     args = ap.parse_args()
 
-    engine = create_engine(tm.DB_URL)
+    engine = create_engine(DB_URL)
     listings = tm.load_listings(engine)
-    rows = []
-
+    trainers = {name: partial(search, name) for name in SEARCHES}
     for target in [args.target] if args.target else ["price", "rent"]:
-        data = listings[listings[target].notna()]
-        train, val, test = tm.split(data)
-        parts = {"train": train, "validation": val, "test": test}
-        y_tr, y_val = np.log1p(train[target]).values, np.log1p(val[target]).values
-        print(f"\n=== Target: {target} ===")
-
-        best = None
-        for name in SEARCHES:
-            start = time.perf_counter()
-            model, params = search(name, train[tm.FEATURES], y_tr, val[tm.FEATURES], y_val)
-            seconds = time.perf_counter() - start
-
-            preds = {s: tm.predict_tl(model, d[tm.FEATURES]) for s, d in parts.items()}
-            scores = {s: tm.metrics_tl(parts[s][target].values, preds[s]) for s in parts}
-            model_id = tm.save_results(engine, f"{name} (tuned)", target, params, seconds, scores,
-                                       test, preds["test"])
-            v, t = scores["validation"], scores["test"]
-            print(f"{name:<9} {seconds:6.0f}s  validation RMSE {v['rmse']:>12,.0f}  |  test RMSE {t['rmse']:>12,.0f}"
-                  f"  MAE {t['mae']:>11,.0f}  MAPE {t['mape']:5.1f}%  R² {t['r2']:.3f}")
-            print(f"          best params: { {k: v for k, v in params.items() if k != 'search'} }")
-            rows.append((target, name, t))
-            if best is None or v["rmse"] < best[0]:
-                best = (v["rmse"], name, model, model_id)
-
-        path = tm.save_best(f"{best[1]} (tuned)", target, best[2], best[3])
-        print(f"Best {target} model (lowest validation RMSE): {best[1]} (tuned) -> {path.relative_to(tm.BASE_DIR)}")
+        tm.train_and_compare(engine, listings, target, trainers, suffix=" (tuned)")
 
     print("\nCompare with the baseline runs:")
     print("  SELECT m.target, m.model_name, x.rmse, x.mae, x.mape, x.r2 FROM models m JOIN metrics x USING (model_id)")

@@ -17,17 +17,14 @@ If it is not set, the Postgres.app default is used (your macOS user, no password
 
 import argparse
 import ast
-import os
 import re
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-DB_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://localhost:5432/emlak")
-BASE_DIR = Path(__file__).resolve().parent
+from config import BASE_DIR, DB_URL
 
 # CSV column name -> raw_listings column name
 RAW_COLUMNS = {

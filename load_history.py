@@ -17,15 +17,12 @@ Usage:
 """
 
 import argparse
-import os
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from sqlalchemy import create_engine, text
 
-DB_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://localhost:5432/emlak")
-BASE_DIR = Path(__file__).resolve().parent
+from config import BASE_DIR, DB_URL
 
 # CSV column -> raw_listings_2020 column (the first 18 columns of the CSV)
 RAW_COLUMNS = {

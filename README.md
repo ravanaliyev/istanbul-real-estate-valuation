@@ -14,6 +14,7 @@ and shown in a Streamlit app.
    ```
    emlak/
    ├── HouseData.csv
+   ├── config.py
    ├── schema.sql
    ├── load_data.py
    └── requirements.txt
@@ -176,7 +177,7 @@ Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> �
 
 ## Web app
 
-`streamlit run app.py` opens a web app in English or Turkish (language switch in the sidebar) with five tabs:
+`streamlit run app.py` opens a web app with five tabs:
 
 | Tab | What it shows | Database source |
 |---|---|---|
