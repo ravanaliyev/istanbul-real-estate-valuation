@@ -12,8 +12,8 @@ Each tuned model is stored in `models` as e.g. 'LightGBM (tuned)', next to the b
 The best tuned model per target (lowest validation RMSE) replaces the files in `models/`.
 
 Usage:
-    python tune_models.py                  # both targets
-    python tune_models.py --target rent    # one target
+    python src/tune_models.py                  # both targets
+    python src/tune_models.py --target rent    # one target
 """
 
 import argparse

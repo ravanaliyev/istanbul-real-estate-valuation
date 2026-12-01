@@ -12,8 +12,8 @@ Run `load_data.py` first: this script needs the `districts` and `listings` table
 It only replaces the rows of its own two tables, so it can be run again at any time.
 
 Usage:
-    python load_history.py
-    python load_history.py --csv path/istanbul_house_prices_202x.csv
+    python src/load_history.py
+    python src/load_history.py --csv path/istanbul_house_prices_202x.csv
 """
 
 import argparse
@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import create_engine, text
 
-from config import BASE_DIR, DB_URL
+from config import DATA_DIR, DB_URL
 
 # CSV column -> raw_listings_2020 column (the first 18 columns of the CSV)
 RAW_COLUMNS = {
@@ -134,7 +134,7 @@ def like_for_like_change(a: pd.DataFrame, b: pd.DataFrame, min_cell: int = 5) ->
 # ----------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--csv", default=BASE_DIR / "istanbul_house_prices_202x.csv")
+    ap.add_argument("--csv", default=DATA_DIR / "istanbul_house_prices_202x.csv")
     args = ap.parse_args()
     engine = create_engine(DB_URL)
 

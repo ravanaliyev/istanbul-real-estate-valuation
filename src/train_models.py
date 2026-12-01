@@ -13,7 +13,7 @@ Each run adds new rows (with timestamps), so earlier results stay in the databas
 tune_models.py reuses `train_and_compare` from this file with tuned models.
 
 Usage:
-    python train_models.py
+    python src/train_models.py
 """
 
 import json

@@ -10,34 +10,37 @@ and shown in a Streamlit app.
 ## Setup (macOS)
 
 1. Install **Postgres.app** (postgresapp.com), open it and click **Initialize**.
-2. Make sure the project folder contains:
+2. Make sure the project folder looks like this (see [Project structure](#project-structure)):
    ```
    emlak/
-   ├── HouseData.csv
-   ├── config.py
-   ├── schema.sql
-   ├── load_data.py
+   ├── data/            HouseData.csv, istanbul_house_prices_202x.csv
+   ├── sql/             schema.sql
+   ├── src/             Python scripts and the Streamlit app
+   ├── figures/         SHAP figures
+   ├── README.md
    └── requirements.txt
    ```
-3. In a terminal:
+3. In a terminal, from the project root (all commands below are run from there):
    ```bash
    cd emlak
    python3 -m venv venv
    source venv/bin/activate
    pip install -r requirements.txt
-   python load_data.py
-   python load_history.py
-   python train_models.py
-   python tune_models.py      # hyperparameter search, ~10 minutes
-   python explain_models.py   # SHAP figures
-   streamlit run app.py       # web app at http://localhost:8501
+   python src/load_data.py
+   python src/load_history.py
+   python src/train_models.py
+   python src/tune_models.py      # hyperparameter search, ~10 minutes
+   python src/explain_models.py   # SHAP figures
+   streamlit run src/app.py       # web app at http://localhost:8501
    ```
 
    If LightGBM fails with `Library not loaded: libomp.dylib`, install OpenMP: `brew install libomp`.
 
+   Start the app from the project root, so Streamlit finds the theme in `.streamlit/config.toml`.
+
 `load_data.py` creates the `emlak` database if it does not exist, builds the tables from scratch and loads the data.
 **Every run drops and recreates all tables**, including stored model results and price history,
-so run `load_history.py` again after it.
+so run `python src/load_history.py` again after it.
 
 `load_history.py` loads the 2020 listings and computes the district-level price change (see below).
 It only replaces its own tables and can be re-run at any time.
@@ -45,6 +48,28 @@ It only replaces its own tables and can be re-run at any time.
 If you are not using Postgres.app (different user name or password):
 ```bash
 export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
+```
+
+## Project structure
+
+```
+emlak/
+├── data/                  source CSV files (2022 listings, 2020 listings)
+├── sql/                   schema.sql: tables, views and constraints
+├── src/
+│   ├── config.py          database URL and project folders, shared by every script
+│   ├── load_data.py       loads and cleans HouseData.csv (recreates all tables)
+│   ├── load_history.py    loads the 2020 listings, district price change
+│   ├── train_models.py    trains Ridge, Lasso, LightGBM, CatBoost for price and rent
+│   ├── tune_models.py     hyperparameter search
+│   ├── explain_models.py  SHAP figures
+│   ├── app.py             Streamlit app
+│   └── ui_style.py        app styling
+├── figures/               SHAP figures (PNG)
+├── models/                saved best models (created by the training scripts, not in git)
+├── .streamlit/            app theme (config.toml)
+├── README.md
+└── requirements.txt
 ```
 
 ## Tables
@@ -177,7 +202,7 @@ Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> �
 
 ## Web app
 
-`streamlit run app.py` opens a web app with five tabs:
+`streamlit run src/app.py` (from the project root) opens a web app with five tabs:
 
 | Tab | What it shows | Database source |
 |---|---|---|
@@ -218,6 +243,8 @@ SELECT * FROM v_district_price_change ORDER BY change_pct DESC;
 ```
 
 ## Data
+
+Both files are in the `data/` folder.
 
 - `HouseData.csv`: Istanbul for-sale listings (late 2021 – February 2022), including the declared rental income.
 - `istanbul_house_prices_202x.csv`: Istanbul for-sale listings (December 2019 – January 2020), used only for district-level price change.

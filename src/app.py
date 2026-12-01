@@ -9,7 +9,7 @@ Tabs
     Explainability      SHAP figures from explain_models.py
 
 Run:
-    streamlit run app.py
+    streamlit run src/app.py
 """
 
 import json
@@ -220,7 +220,7 @@ def tab_history():
 def tab_price_change():
     df = query("SELECT * FROM v_district_price_change ORDER BY change_pct DESC")
     if df.empty:
-        st.warning("No price history yet. Run `python load_history.py`.")
+        st.warning("No price history yet. Run `python src/load_history.py`.")
         return
     df = df.astype({"median_2020": float, "median_2022": float, "change_pct": float})
     totals = query("SELECT period, SUM(listing_count) AS n FROM district_price_history GROUP BY period")
@@ -265,7 +265,7 @@ def tab_models():
         FROM models m JOIN metrics x USING (model_id)
         ORDER BY m.target, m.model_name, x.split, m.trained_at DESC""")
     if df.empty:
-        st.warning("No models yet. Run `python train_models.py`.")
+        st.warning("No models yet. Run `python src/train_models.py`.")
         return
     df[["rmse", "mae", "mape", "r2"]] = df[["rmse", "mae", "mape", "r2"]].astype(float)
 
@@ -306,7 +306,7 @@ def tab_models():
 
 def tab_explain():
     if not any(FIG_DIR.glob("*.png")):
-        st.warning("No figures yet. Run `python explain_models.py`.")
+        st.warning("No figures yet. Run `python src/explain_models.py`.")
         return
     st.write("SHAP shows how much each feature pushes a single prediction up or down. "
              "The models predict log(TL), so a SHAP value of 0.1 is roughly a 10% change.")

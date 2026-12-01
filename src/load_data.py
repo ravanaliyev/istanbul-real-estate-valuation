@@ -1,15 +1,15 @@
 """
 HouseData.csv -> PostgreSQL
 
-1. Run schema.sql (all tables are recreated from scratch).
+1. Run sql/schema.sql (all tables are recreated from scratch).
 2. Write the CSV as-is into `raw_listings`.
 3. Read the raw data back FROM THE DATABASE and clean it.
 4. Write the clean data into `districts`, `neighborhoods` and `listings`,
    and the number of rows affected by each cleaning step into `cleaning_summary`.
 
 Usage:
-    python load_data.py                         # HouseData.csv in the same folder
-    python load_data.py --csv path/HouseData.csv
+    python src/load_data.py                     # data/HouseData.csv
+    python src/load_data.py --csv path/HouseData.csv
 
 The connection string is read from the DATABASE_URL environment variable.
 If it is not set, the Postgres.app default is used (your macOS user, no password).
@@ -24,7 +24,7 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from config import BASE_DIR, DB_URL
+from config import DATA_DIR, DB_URL, SQL_DIR
 
 # CSV column name -> raw_listings column name
 RAW_COLUMNS = {
@@ -257,7 +257,7 @@ def create_database_if_missing(url: str):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--csv", default=BASE_DIR / "HouseData.csv")
+    ap.add_argument("--csv", default=DATA_DIR / "HouseData.csv")
     args = ap.parse_args()
 
     create_database_if_missing(DB_URL)
@@ -265,7 +265,7 @@ def main():
 
     # 1) Schema
     with engine.begin() as c:
-        c.exec_driver_sql((BASE_DIR / "schema.sql").read_text(encoding="utf-8"))
+        c.exec_driver_sql((SQL_DIR / "schema.sql").read_text(encoding="utf-8"))
     print("Schema created.")
 
     # 2) CSV -> raw_listings
