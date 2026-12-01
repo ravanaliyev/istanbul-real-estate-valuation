@@ -17,3 +17,6 @@ models/
 
 # Course document (belongs to the instructor, not shared)
 *.docx
+
+# Local assistant notes (not part of the project)
+CLAUDE.md
