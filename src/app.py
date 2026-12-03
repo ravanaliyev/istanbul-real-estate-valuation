@@ -126,7 +126,13 @@ def settings_text(model: str, params: dict | None) -> str:
     """One readable line per model: **LightGBM**: learning_rate = `0.03`, num_leaves = `63`, ..."""
     if not params:
         return f"**{model}**: default settings"
-    return f"**{model}**: " + ", ".join(f"{k} = `{v}`" for k, v in params.items())
+    params = dict(params)
+    if "rule" in params:                       # Naive / Momentum: a rule, not a setting
+        return f"**{model}**: {params['rule']}"
+    search = params.pop("search", None)
+    text = ", ".join(f"{k} = `{v:.4g}`" if isinstance(v, float) else f"{k} = `{v}`"   # floats: 4 significant digits
+                     for k, v in sorted(params.items()))
+    return f"**{model}**: {text}" + (f"  \n_{search}_" if search else "")
 
 
 def choose(container, title: str, options: list, default=None, format_func=label, **kwargs):
