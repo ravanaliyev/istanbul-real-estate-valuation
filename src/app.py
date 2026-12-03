@@ -7,6 +7,7 @@ Tabs
     Price change        district price per m², 2020 vs 2022 (v_district_price_change)
     Model comparison    test / validation metrics of every trained model (models + metrics)
     Explainability      SHAP figures from explain_models.py
+    Price trend - LSTM  Istanbul house price index: Naive / Momentum / ARIMA / LSTM test errors and forecast
 
 Run:
     streamlit run src/app.py
@@ -108,6 +109,19 @@ def save_prediction(model_id: int, inputs: dict, predicted: float):
                   {"m": model_id, "i": json.dumps(inputs, ensure_ascii=False), "p": round(predicted, 2)})
 
 
+@st.cache_data(ttl=600)
+def kfe_since_listings():
+    """Nominal Istanbul KFE now / KFE in Feb 2022 (when the listings were collected); None if not loaded."""
+    try:
+        df = query("SELECT period, kfe FROM price_index WHERE period IN "
+                   "('2022-02-01', (SELECT MAX(period) FROM price_index)) ORDER BY period")
+    except Exception:
+        return None
+    if len(df) != 2:
+        return None
+    return float(df["kfe"].iloc[1]) / float(df["kfe"].iloc[0]), pd.to_datetime(df["period"].iloc[1])
+
+
 def choose(container, title: str, options: list, default=None, format_func=label, **kwargs):
     """Dropdown that starts at `default` and shows English labels for the Turkish category values."""
     index = options.index(default) if default in options else 0
@@ -189,6 +203,12 @@ def tab_predict():
         ])
         ui.cards([("Price per m²", f"{price / x['gross_m2']:,.0f} TL", f"{district} · {neighborhood}", ""),
                   ("Gross rental yield", f"{rent * 12 / price:.1%}", "yearly rent ÷ price", "")])
+        trend = kfe_since_listings()
+        if trend:
+            ratio, latest = trend
+            ui.note(f"**Approximate value at {latest:%B %Y} prices: {price * ratio:,.0f} TL** "
+                    f"(× {ratio:.1f}, the change in the Istanbul house price index since February 2022). "
+                    "Istanbul-wide average, not adjusted for district or home type.")
         st.caption("The likely range uses the average test-set error (MAPE: about ±20% for price, ±22% for rent). "
                    "Both estimates were saved to the `predictions` table with a timestamp.")
 
@@ -321,6 +341,93 @@ def tab_explain():
                    "Rents are declared by sellers: for empty homes they are partly the seller's own estimate.")
 
 
+TREND_COLORS = {"LSTM": ui.TERRACOTTA, "ARIMA": "#3E6E8E", "Naive": "#9DB4AB", "Momentum": "#D9A86C"}
+
+
+def tab_trend():
+    try:
+        index = query("SELECT period, kfe_2023, cpi_2023, real_index FROM price_index ORDER BY period")
+        fc = query("SELECT model_name, period, source, real_index, kfe_2023, actual_real FROM trend_forecasts")
+        mt = query("""
+            SELECT DISTINCT ON (model_name) model_name AS model, rmse, mae, mape, test_start, test_end,
+                   train_seconds, hyperparameters
+            FROM trend_metrics ORDER BY model_name, trained_at DESC""")
+    except Exception:
+        st.warning("No price index yet. Run `python src/load_price_index.py` and `python src/train_lstm.py`.")
+        return
+    if index.empty or mt.empty:
+        st.warning("Run `python src/load_price_index.py` and then `python src/train_lstm.py`.")
+        return
+    num = ["kfe_2023", "cpi_2023", "real_index"]
+    index[num] = index[num].astype(float)
+    fc[["real_index", "kfe_2023"]] = fc[["real_index", "kfe_2023"]].astype(float)
+    mt[["rmse", "mae", "mape"]] = mt[["rmse", "mae", "mape"]].astype(float)
+    index["period"], fc["period"] = pd.to_datetime(index["period"]), pd.to_datetime(fc["period"])
+    mt = mt.sort_values("mape")
+    first, last = index.iloc[0], index.iloc[-1]
+
+    ui.note("Data: CBRT (TCMB) EVDS, Istanbul **House Price Index** (KFE) and **Consumer Price Index** (TÜFE), "
+            "monthly. Both are rebased so that their **2023 average = 100**. "
+            "Real index = house prices after inflation (100 × KFE ÷ CPI).")
+    lstm = mt.set_index("model").loc["LSTM"]
+    ui.cards([("Real house prices since the peak", f"{last['real_index'] / index['real_index'].max() - 1:+.0%}",
+               f"{index.loc[index['real_index'].idxmax(), 'period']:%b %Y} → {last['period']:%b %Y}", "main"),
+              ("Nominal house prices", f"×{last['kfe_2023'] / first['kfe_2023']:.0f}",
+               f"{first['period']:%Y} → {last['period']:%Y} (consumer prices ×{last['cpi_2023'] / first['cpi_2023']:.0f})",
+               ""),
+              ("LSTM test error (MAPE)", f"{lstm['mape']:.2f}%",
+               f"best model: {mt.iloc[0]['model']} ({mt.iloc[0]['mape']:.2f}%)", "accent")])
+
+    c1, c2 = st.columns(2)
+    scale = c1.radio("Index", ["Real (after inflation)", "Nominal"], horizontal=True, key="t_scale")
+    models = c2.multiselect("Models", mt["model"].tolist(), default=["LSTM", "ARIMA", "Naive"], key="t_models")
+    col = "real_index" if scale.startswith("Real") else "kfe_2023"
+    since = st.slider("From year", int(first["period"].year), int(last["period"].year) - 1, 2018, key="t_since")
+
+    hist = index[index["period"].dt.year >= since]
+    shown = fc[fc["model_name"].isin(models)].copy()
+    shown["kind"] = shown["source"].map({"test": "Test prediction", "future": "Forecast"})
+    base = alt.Chart(hist).mark_line(color=ui.INK, strokeWidth=2.2).encode(
+        x=alt.X("period:T", title=None), y=alt.Y(f"{col}:Q", title=scale + " index (2023 avg = 100)", scale=alt.Scale(zero=False)),
+        tooltip=[alt.Tooltip("period:T", format="%Y-%m"), alt.Tooltip(f"{col}:Q", format=",.1f")])
+    lines = alt.Chart(shown).mark_line(strokeWidth=1.6).encode(
+        x="period:T", y=f"{col}:Q",
+        color=alt.Color("model_name:N", title="Model", scale=alt.Scale(domain=list(TREND_COLORS),
+                                                                        range=list(TREND_COLORS.values()))),
+        strokeDash=alt.StrokeDash("kind:N", title=None, scale=alt.Scale(domain=["Test prediction", "Forecast"],
+                                                                         range=[[1, 0], [6, 4]])),
+        detail="source:N",
+        tooltip=["model_name", "kind", alt.Tooltip("period:T", format="%Y-%m"), alt.Tooltip(f"{col}:Q", format=",.1f")])
+    test_start = pd.to_datetime(mt["test_start"].iloc[0])
+    rule = alt.Chart(pd.DataFrame({"period": [test_start]})).mark_rule(color=ui.MUTED, strokeDash=[2, 3]).encode(
+        x="period:T")
+    st.altair_chart((base + lines + rule).properties(height=380), width="stretch")
+    st.caption(f"Solid black = actual index. The test period starts at the dotted line ({test_start:%b %Y}); "
+               "each test prediction uses only the months before it. Dashed = 6-month forecast. "
+               "The nominal forecast assumes inflation stays at its average of the last 12 months.")
+
+    ui.section("Test-set error (one month ahead)")
+    st.dataframe(mt[["model", "mape", "mae", "rmse", "train_seconds"]], hide_index=True, width="stretch",
+                 column_config={"model": "Model",
+                                "mape": st.column_config.NumberColumn("MAPE (%)", format="%.2f"),
+                                "mae": st.column_config.NumberColumn("MAE (index points)", format="%.2f"),
+                                "rmse": st.column_config.NumberColumn("RMSE (index points)", format="%.2f"),
+                                "train_seconds": st.column_config.NumberColumn("Training (s)", format="%.1f")})
+    st.caption(f"Test months: {pd.to_datetime(mt['test_start'].iloc[0]):%b %Y} – "
+               f"{pd.to_datetime(mt['test_end'].iloc[0]):%b %Y} (last 20%, chronological split). "
+               "Naive = next month equals this month. Momentum = this month's change repeats.")
+
+    future = (fc[fc["source"] == "future"].pivot(index="period", columns="model_name", values=col)
+              .reindex(columns=mt["model"]))
+    future.index = pd.to_datetime(future.index).strftime("%Y-%m")
+    with st.expander("6-month forecast values"):
+        st.dataframe(future.round(1), width="stretch")
+    with st.expander("Hyperparameters"):
+        for r in mt.itertuples():
+            st.write(f"**{r.model}**")
+            st.json(r.hyperparameters, expanded=False)
+
+
 # ----------------------------------------------------------------------
 ui.hero("Istanbul · 2022 market", "Real Estate Valuation & Rent Prediction",
         "Estimate the fair market value and monthly rent of an Istanbul apartment with regression "
@@ -328,7 +435,8 @@ ui.hero("Istanbul · 2022 market", "Real Estate Valuation & Rent Prediction",
         [("22,491", "listings in PostgreSQL"), ("39", "districts"), ("8", "models compared"),
          ("±20%", "typical price error")])
 
-tabs = st.tabs(["Predict", "Prediction history", "Price change 2020–2022", "Model comparison", "Explainability"])
+tabs = st.tabs(["Predict", "Prediction history", "Price change 2020–2022", "Model comparison", "Explainability",
+                "Price trend - LSTM"])
 with tabs[0]:
     tab_predict()
 with tabs[1]:
@@ -339,3 +447,5 @@ with tabs[3]:
     tab_models()
 with tabs[4]:
     tab_explain()
+with tabs[5]:
+    tab_trend()

@@ -13,8 +13,8 @@ and shown in a Streamlit app.
 2. Make sure the project folder looks like this (see [Project structure](#project-structure)):
    ```
    emlak/
-   ├── data/            HouseData.csv, istanbul_house_prices_202x.csv
-   ├── sql/             schema.sql
+   ├── data/            HouseData.csv, istanbul_house_prices_202x.csv, tcmb_kfe_tufe.xlsx
+   ├── sql/             schema.sql, schema_price_index.sql
    ├── src/             Python scripts and the Streamlit app
    ├── figures/         SHAP figures
    ├── README.md
@@ -31,10 +31,16 @@ and shown in a Streamlit app.
    python src/train_models.py
    python src/tune_models.py      # hyperparameter search, ~10 minutes
    python src/explain_models.py   # SHAP figures
+   python src/load_price_index.py # house price index (CBRT EVDS)
+   python src/train_lstm.py       # Naive / ARIMA / LSTM trend forecast, ~10 seconds (see note below)
    streamlit run src/app.py       # web app at http://localhost:8501
    ```
 
    If LightGBM fails with `Library not loaded: libomp.dylib`, install OpenMP: `brew install libomp`.
+
+   `train_lstm.py` needs PyTorch. On Intel Macs PyTorch only goes up to version 2.2.2 (Python ≤ 3.12), so it runs
+   in its own environment there: install Python 3.12 from python.org, `python3.12 -m venv venv-lstm`,
+   `venv-lstm/bin/pip install -r requirements-lstm.txt`, then `venv-lstm/bin/python src/train_lstm.py`.
 
    Start the app from the project root, so Streamlit finds the theme in `.streamlit/config.toml`.
 
@@ -45,6 +51,9 @@ so run `python src/load_history.py` again after it.
 `load_history.py` loads the 2020 listings and computes the district-level price change (see below).
 It only replaces its own tables and can be re-run at any time.
 
+`load_price_index.py` and `train_lstm.py` use their own tables (`sql/schema_price_index.sql`);
+`load_data.py` does not drop them.
+
 If you are not using Postgres.app (different user name or password):
 ```bash
 export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
@@ -54,8 +63,8 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 
 ```
 emlak/
-├── data/                  source CSV files (2022 listings, 2020 listings)
-├── sql/                   schema.sql: tables, views and constraints
+├── data/                  source files (2022 listings, 2020 listings, CBRT price indices)
+├── sql/                   schema.sql: tables, views and constraints; schema_price_index.sql: trend tables
 ├── src/
 │   ├── config.py          database URL and project folders, shared by every script
 │   ├── load_data.py       loads and cleans HouseData.csv (recreates all tables)
@@ -63,9 +72,11 @@ emlak/
 │   ├── train_models.py    trains Ridge, Lasso, LightGBM, CatBoost for price and rent
 │   ├── tune_models.py     hyperparameter search
 │   ├── explain_models.py  SHAP figures
+│   ├── load_price_index.py  loads the Istanbul house price index and CPI (CBRT EVDS)
+│   ├── train_lstm.py      Naive / Momentum / ARIMA / LSTM forecast of the price index
 │   ├── app.py             Streamlit app
 │   └── ui_style.py        app styling
-├── figures/               SHAP figures (PNG)
+├── figures/               SHAP figures and the price trend chart (PNG)
 ├── models/                saved best models (created by the training scripts, not in git)
 ├── .streamlit/            app theme (config.toml)
 ├── README.md
@@ -88,6 +99,9 @@ emlak/
 | `raw_listings_2020` | The 2020 CSV as text (first 18 columns + pick-up date, 27,843 rows) |
 | `district_price_history` | Median price per m² and listing count per district and period |
 | `v_district_price_change` | View: 2020 vs 2022 change per district (districts with ≥ 50 listings in both periods) |
+| `price_index`   | Monthly Istanbul house price index, CPI and real index (2010-01 onwards, 2023 average = 100) |
+| `trend_metrics` | Test-set RMSE / MAE / MAPE of the Naive, Momentum, ARIMA and LSTM trend models |
+| `trend_forecasts` | Their test-set predictions and 6-month forecasts |
 
 ## Cleaning rules
 
@@ -202,7 +216,7 @@ Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> �
 
 ## Web app
 
-`streamlit run src/app.py` (from the project root) opens a web app with five tabs:
+`streamlit run src/app.py` (from the project root) opens a web app with six tabs:
 
 | Tab | What it shows | Database source |
 |---|---|---|
@@ -211,6 +225,10 @@ Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> �
 | Price change 2020–2022 | Change in median price per m² per district | `v_district_price_change` |
 | Model comparison | RMSE / MAE / MAPE / R² of every model for each split, with hyperparameters | `models` + `metrics` |
 | Explainability | SHAP figures, including the effect of usage status on rent | `figures/` |
+| Price trend - LSTM | Istanbul house price index, test predictions and 6-month forecast of each model, error table | `price_index`, `trend_metrics`, `trend_forecasts` |
+
+The Predict tab also shows an approximate value at today's prices: the estimate multiplied by the change in the
+Istanbul house price index since February 2022 (Istanbul-wide, not adjusted for district or home type).
 
 ```sql
 -- Every estimate made in the app, newest first
@@ -242,12 +260,48 @@ so this is an approximate comparison. Single-district figures are more sensitive
 SELECT * FROM v_district_price_change ORDER BY change_pct DESC;
 ```
 
+## Price trend forecast (LSTM)
+
+A separate time-series module forecasts the Istanbul house price index month by month.
+
+- **Data:** CBRT (TCMB) EVDS, monthly, January 2010 – October 2026: Istanbul House Price Index
+  (`TP.KFE.TR10`, published as 2023 = 100) and the Consumer Price Index (`TP.GENENDEKS.T1`, 2003 = 100).
+  Both are rebased to **2023 average = 100**. The **real index** = 100 × KFE ÷ CPI (house prices after inflation).
+- **Target:** monthly log change of the real index. The level keeps trending; its changes are close to stationary.
+- **Split:** first 80% of the months for training (2010-02 – 2023-05), last 20% for testing (2023-06 – 2026-10),
+  in time order. The LSTM scaler is fitted on the training months only; the last 15% of them are used for early stopping.
+- **Models:**
+  - **Naive:** next month's index = this month's index (random walk)
+  - **Momentum:** this month's change repeats next month
+  - **ARIMA** (`statsmodels`): ARIMA(p, 0, q) on the changes, (p, q) chosen by AIC on the training months
+  - **LSTM** (PyTorch): the last 12 monthly changes → next change; 32 hidden units, dropout 0.2, Adam, early stopping
+- Each model predicts one month ahead using only the months before it. Errors are measured on the index level.
+
+| Model | MAPE | MAE (index points) | RMSE (index points) |
+|---|---:|---:|---:|
+| **Naive** | **1.45%** | **1.25** | **1.71** |
+| LSTM | 1.49% | 1.29 | 1.75 |
+| ARIMA (1,0,1) | 1.57% | 1.37 | 1.84 |
+| Momentum | 2.08% | 1.78 | 2.36 |
+
+LSTM beats ARIMA and Momentum but not the naive forecast. With about 200 monthly values and a test period
+(2023–2026) that behaves differently from the training period (the 2021–2023 boom), next month's real index is
+hard to predict better than "no change". All models expect the real index to stay roughly flat for the next six
+months. The future nominal index assumes inflation stays at its average of the last 12 months.
+
+![Price trend](figures/price_trend_forecast.png)
+
+```sql
+SELECT model_name, mape, mae, rmse FROM trend_metrics ORDER BY mape;
+```
+
 ## Data
 
 Both files are in the `data/` folder.
 
 - `HouseData.csv`: Istanbul for-sale listings (late 2021 – February 2022), including the declared rental income.
 - `istanbul_house_prices_202x.csv`: Istanbul for-sale listings (December 2019 – January 2020), used only for district-level price change.
+- `tcmb_kfe_tufe.xlsx`: CBRT EVDS export (evds2.tcmb.gov.tr), monthly Istanbul House Price Index and CPI from January 2010.
 
 The rent model is trained on listings where the seller declared a rental income (`RentalIncome`). Some of these values
 reflect an existing rental contract and some are the seller's own estimate.

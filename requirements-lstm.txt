@@ -1,0 +1,10 @@
+# Separate environment for src/train_lstm.py only (the app keeps using requirements.txt).
+# PyTorch's last Intel-Mac build is 2.2.2, which needs Python <= 3.12 and NumPy 1.x.
+numpy<2
+pandas<3
+sqlalchemy>=2.0
+psycopg2-binary>=2.9
+scikit-learn>=1.4
+statsmodels>=0.14
+matplotlib>=3.8
+torch>=2.2
