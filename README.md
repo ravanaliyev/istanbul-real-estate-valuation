@@ -64,7 +64,8 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 ```
 emlak/
 ├── data/                  source files (2022 listings, 2020 listings, CBRT price indices)
-├── sql/                   schema.sql: tables, views and constraints; schema_price_index.sql: trend tables
+├── sql/                   schema.sql: tables, views and constraints; schema_price_index.sql: trend tables;
+│                          sample_queries.sql: example queries
 ├── src/
 │   ├── config.py          database URL and project folders, shared by every script
 │   ├── load_data.py       loads and cleans HouseData.csv (recreates all tables)
@@ -76,7 +77,7 @@ emlak/
 │   ├── train_lstm.py      Naive / Momentum / ARIMA / LSTM forecast of the price index
 │   ├── app.py             Streamlit app
 │   └── ui_style.py        app styling
-├── figures/               SHAP figures and the price trend chart (PNG)
+├── figures/               ER diagram, SHAP figures and the price trend chart (PNG)
 ├── models/                saved best models (created by the training scripts, not in git)
 ├── .streamlit/            app theme (config.toml)
 ├── README.md
@@ -84,6 +85,11 @@ emlak/
 ```
 
 ## Tables
+
+![ER diagram](figures/er_diagram.png)
+
+The ER diagram shows every table, its primary and foreign keys and the views. It is generated from `figures/er_diagram.dot` with Graphviz: `dot -Tpng -Gdpi=150 figures/er_diagram.dot -o figures/er_diagram.png`.
+Example queries (joins, window functions, JSONB, views) are in `sql/sample_queries.sql`: `psql -d emlak -f sql/sample_queries.sql`.
 
 | Table           | Contents |
 |-----------------|----------|
