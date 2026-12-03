@@ -45,7 +45,7 @@ LABELS = {
     "Kat Mülkiyeti": "Condominium", "Kat İrtifakı": "Construction servitude", "Hisseli Tapu": "Shared title",
     "Arsa": "Land title", "Yok": "None",
     "Betonarme": "Reinforced concrete", "Çelik": "Steel", "Ahşap": "Wood", "Yığma": "Masonry",
-    "Kütük": "Log", "Prefabrik": "Prefabricated",
+    "Kütük": "Log", "Prefabrik": "Prefabricated", "Taş Bina": "Stone", "Kagir": "Brick masonry",
     "True": "Yes", "False": "No", "Unknown": "Unknown",
 }
 
