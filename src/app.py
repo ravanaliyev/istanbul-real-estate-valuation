@@ -122,6 +122,13 @@ def kfe_since_listings():
     return float(df["kfe"].iloc[1]) / float(df["kfe"].iloc[0]), pd.to_datetime(df["period"].iloc[1])
 
 
+def settings_text(model: str, params: dict | None) -> str:
+    """One readable line per model: **LightGBM**: learning_rate = `0.03`, num_leaves = `63`, ..."""
+    if not params:
+        return f"**{model}**: default settings"
+    return f"**{model}**: " + ", ".join(f"{k} = `{v}`" for k, v in params.items())
+
+
 def choose(container, title: str, options: list, default=None, format_func=label, **kwargs):
     """Dropdown that starts at `default` and shows English labels for the Turkish category values."""
     index = options.index(default) if default in options else 0
@@ -318,8 +325,7 @@ def tab_models():
 
     with st.expander("Hyperparameters"):
         for r in view.itertuples():
-            st.write(f"**{r.model}**")
-            st.json(r.hyperparameters, expanded=False)
+            st.markdown(settings_text(r.model, r.hyperparameters))
     st.caption("All models use the same train / validation / test split (70 / 15 / 15, stratified by district). "
                "Lower RMSE, MAE and MAPE are better; higher R² is better.")
 
@@ -428,8 +434,7 @@ def tab_trend():
         st.dataframe(future.round(1), width="stretch")
     with st.expander("Hyperparameters"):
         for model in errors["model"]:
-            settings = one.loc[model, "hyperparameters"]
-            st.markdown(f"**{model}**: " + ", ".join(f"{k} = `{v}`" for k, v in settings.items()))
+            st.markdown(settings_text(model, one.loc[model, "hyperparameters"]))
 
 
 # ----------------------------------------------------------------------
