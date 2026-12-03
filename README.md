@@ -281,7 +281,7 @@ A separate time-series module forecasts the Istanbul house price index month by 
 
 | Model | MAPE 1 month | MAPE 3 months | MAPE 6 months |
 |---|---:|---:|---:|
-| LSTM | **1.38%** | 2.62% | 5.84% |
+| LSTM | **1.39%** | 2.65% | 5.90% |
 | Naive | 1.42% | 2.54% | **4.91%** |
 | ARIMA (1,0,1) | 1.46% | **2.39%** | 5.78% |
 | Momentum | 2.05% | 4.50% | 9.53% |
