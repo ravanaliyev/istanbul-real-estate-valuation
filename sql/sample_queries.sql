@@ -53,14 +53,18 @@ FROM (
 ORDER BY target, rmse;
 
 
--- 5) Best model per target: lowest validation RMSE (window function RANK)
+-- 5) Best model per target: lowest validation RMSE, latest run of each model (DISTINCT ON + window function RANK)
 SELECT target, model_name, validation_rmse, hyperparameters
 FROM (
-    SELECT m.target, m.model_name, x.rmse AS validation_rmse, m.hyperparameters,
-           RANK() OVER (PARTITION BY m.target ORDER BY x.rmse) AS rnk
-    FROM models m
-    JOIN metrics x ON x.model_id = m.model_id
-    WHERE x.split = 'validation'
+    SELECT latest.*, RANK() OVER (PARTITION BY target ORDER BY validation_rmse) AS rnk
+    FROM (
+        SELECT DISTINCT ON (m.target, m.model_name)
+               m.target, m.model_name, x.rmse AS validation_rmse, m.hyperparameters
+        FROM models m
+        JOIN metrics x ON x.model_id = m.model_id
+        WHERE x.split = 'validation'
+        ORDER BY m.target, m.model_name, m.trained_at DESC
+    ) latest
 ) ranked
 WHERE rnk = 1;
 
