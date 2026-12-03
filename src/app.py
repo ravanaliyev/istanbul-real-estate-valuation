@@ -7,7 +7,7 @@ Tabs
     Price change        district price per m², 2020 vs 2022 (v_district_price_change)
     Model comparison    test / validation metrics of every trained model (models + metrics)
     Explainability      SHAP figures from explain_models.py
-    Price trend - LSTM  Istanbul house price index: Naive / Momentum / ARIMA / LSTM test errors and forecast
+    Price trend - LSTM  Istanbul house price index: Naive / Momentum / ARIMA / LSTM errors (1, 3, 6 months ahead) and forecast
 
 Run:
     streamlit run src/app.py
@@ -349,9 +349,9 @@ def tab_trend():
         index = query("SELECT period, kfe_2023, cpi_2023, real_index FROM price_index ORDER BY period")
         fc = query("SELECT model_name, period, source, real_index, kfe_2023, actual_real FROM trend_forecasts")
         mt = query("""
-            SELECT DISTINCT ON (model_name) model_name AS model, rmse, mae, mape, test_start, test_end,
-                   train_seconds, hyperparameters
-            FROM trend_metrics ORDER BY model_name, trained_at DESC""")
+            SELECT DISTINCT ON (model_name, horizon) model_name AS model, horizon, rmse, mae, mape,
+                   test_start, test_end, train_seconds, hyperparameters
+            FROM trend_metrics ORDER BY model_name, horizon, trained_at DESC""")
     except Exception:
         st.warning("No price index yet. Run `python src/load_price_index.py` and `python src/train_lstm.py`.")
         return
@@ -363,24 +363,27 @@ def tab_trend():
     fc[["real_index", "kfe_2023"]] = fc[["real_index", "kfe_2023"]].astype(float)
     mt[["rmse", "mae", "mape"]] = mt[["rmse", "mae", "mape"]].astype(float)
     index["period"], fc["period"] = pd.to_datetime(index["period"]), pd.to_datetime(fc["period"])
-    mt = mt.sort_values("mape")
+    # One row per model: MAPE for each horizon, MAE / RMSE one month ahead
+    one = mt[mt["horizon"] == 1].set_index("model")
+    errors = mt.pivot(index="model", columns="horizon", values="mape").add_prefix("mape_")
+    errors = errors.join(one[["mae", "rmse", "train_seconds"]]).sort_values("mape_1").reset_index()
+    test_start = fc.loc[fc["source"] == "test", "period"].min()
     first, last = index.iloc[0], index.iloc[-1]
 
     ui.note("Data: CBRT (TCMB) EVDS, Istanbul **House Price Index** (KFE) and **Consumer Price Index** (TÜFE), "
             "monthly. Both are rebased so that their **2023 average = 100**. "
             "Real index = house prices after inflation (100 × KFE ÷ CPI).")
-    lstm = mt.set_index("model").loc["LSTM"]
     ui.cards([("Real house prices since the peak", f"{last['real_index'] / index['real_index'].max() - 1:+.0%}",
                f"{index.loc[index['real_index'].idxmax(), 'period']:%b %Y} → {last['period']:%b %Y}", "main"),
               ("Nominal house prices", f"×{last['kfe_2023'] / first['kfe_2023']:.0f}",
                f"{first['period']:%Y} → {last['period']:%Y} (consumer prices ×{last['cpi_2023'] / first['cpi_2023']:.0f})",
                ""),
-              ("LSTM test error (MAPE)", f"{lstm['mape']:.2f}%",
-               f"best model: {mt.iloc[0]['model']} ({mt.iloc[0]['mape']:.2f}%)", "accent")])
+              ("LSTM error, 1 month ahead (MAPE)", f"{one.loc['LSTM', 'mape']:.2f}%",
+               f"best model: {errors.iloc[0]['model']} ({errors.iloc[0]['mape_1']:.2f}%)", "accent")])
 
     c1, c2 = st.columns(2)
     scale = c1.radio("Index", ["Real (after inflation)", "Nominal"], horizontal=True, key="t_scale")
-    models = c2.multiselect("Models", mt["model"].tolist(), default=["LSTM", "ARIMA", "Naive"], key="t_models")
+    models = c2.multiselect("Models", errors["model"].tolist(), default=["LSTM", "ARIMA", "Naive"], key="t_models")
     col = "real_index" if scale.startswith("Real") else "kfe_2023"
     since = st.slider("From year", int(first["period"].year), int(last["period"].year) - 1, 2018, key="t_since")
 
@@ -398,34 +401,35 @@ def tab_trend():
                                                                          range=[[1, 0], [6, 4]])),
         detail="source:N",
         tooltip=["model_name", "kind", alt.Tooltip("period:T", format="%Y-%m"), alt.Tooltip(f"{col}:Q", format=",.1f")])
-    test_start = pd.to_datetime(mt["test_start"].iloc[0])
     rule = alt.Chart(pd.DataFrame({"period": [test_start]})).mark_rule(color=ui.MUTED, strokeDash=[2, 3]).encode(
         x="period:T")
     st.altair_chart((base + lines + rule).properties(height=380), width="stretch")
     st.caption(f"Solid black = actual index. The test period starts at the dotted line ({test_start:%b %Y}); "
-               "each test prediction uses only the months before it. Dashed = 6-month forecast. "
+               "each test prediction is made one month ahead, using only the months before it. "
+               "Dashed = 6-month forecast from the last month. "
                "The nominal forecast assumes inflation stays at its average of the last 12 months.")
 
-    ui.section("Test-set error (one month ahead)")
-    st.dataframe(mt[["model", "mape", "mae", "rmse", "train_seconds"]], hide_index=True, width="stretch",
-                 column_config={"model": "Model",
-                                "mape": st.column_config.NumberColumn("MAPE (%)", format="%.2f"),
-                                "mae": st.column_config.NumberColumn("MAE (index points)", format="%.2f"),
-                                "rmse": st.column_config.NumberColumn("RMSE (index points)", format="%.2f"),
+    ui.section("Test-set error by forecast horizon")
+    pct = lambda title: st.column_config.NumberColumn(title, format="%.2f")  # noqa: E731
+    st.dataframe(errors, hide_index=True, width="stretch",
+                 column_config={"model": "Model", "mape_1": pct("MAPE 1 month (%)"),
+                                "mape_3": pct("MAPE 3 months (%)"), "mape_6": pct("MAPE 6 months (%)"),
+                                "mae": pct("MAE 1 month (index points)"), "rmse": pct("RMSE 1 month (index points)"),
                                 "train_seconds": st.column_config.NumberColumn("Training (s)", format="%.1f")})
-    st.caption(f"Test months: {pd.to_datetime(mt['test_start'].iloc[0]):%b %Y} – "
-               f"{pd.to_datetime(mt['test_end'].iloc[0]):%b %Y} (last 20%, chronological split). "
-               "Naive = next month equals this month. Momentum = this month's change repeats.")
+    st.caption(f"Every horizon is scored on the same {pd.to_datetime(mt['test_start'].iloc[0]):%b %Y} – "
+               f"{pd.to_datetime(mt['test_end'].iloc[0]):%b %Y} target months; a 6-month forecast for a month uses "
+               "only data up to 6 months before it. Naive = next month equals this month. "
+               "Momentum = this month's change repeats.")
 
     future = (fc[fc["source"] == "future"].pivot(index="period", columns="model_name", values=col)
-              .reindex(columns=mt["model"]))
+              .reindex(columns=errors["model"]))
     future.index = pd.to_datetime(future.index).strftime("%Y-%m")
     with st.expander("6-month forecast values"):
         st.dataframe(future.round(1), width="stretch")
     with st.expander("Hyperparameters"):
-        for r in mt.itertuples():
-            st.write(f"**{r.model}**")
-            st.json(r.hyperparameters, expanded=False)
+        for model in errors["model"]:
+            settings = one.loc[model, "hyperparameters"]
+            st.markdown(f"**{model}**: " + ", ".join(f"{k} = `{v}`" for k, v in settings.items()))
 
 
 # ----------------------------------------------------------------------

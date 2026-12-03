@@ -6,14 +6,19 @@ Reads `price_index` FROM THE DATABASE (load with load_price_index.py first).
 1. Target: monthly log change of the real index, r_t = log(I_t / I_{t-1}).
    Changes are close to stationary; the index level itself keeps trending.
 2. Chronological split: first 80% of the months = train, last 20% = test. No shuffling.
-3. Three models predict next month's change; the predicted index is I_{t-1} * exp(predicted change):
+3. Each model is fitted on the train months and becomes a forecaster: given the months up to an origin month,
+   it predicts the next h changes (several months ahead = feed each predicted change back in).
      Naive     next index = this month's index (change = 0, "random walk")
      Momentum  next change = this month's change
      ARIMA     statsmodels ARIMA(p, 0, q) on the changes; (p, q) picked by AIC on the train set
      LSTM      PyTorch LSTM, the last 12 changes -> next change. The scaler is fitted on train only;
                the last 15% of the train months are used for early stopping.
-4. Test metrics (RMSE / MAE in index points, MAPE %) -> `trend_metrics`,
-   test predictions and a 6-month forecast -> `trend_forecasts`, chart -> figures/price_trend_forecast.png.
+4. Test: for each target month, forecast it 1, 3 and 6 months ahead, using only the months up to the origin
+   (target - h). Predicted index = index at the origin * exp(sum of the predicted changes). Every horizon is
+   scored on the same target months (the test months that are at least 6 months after the train period).
+   Metrics per model and horizon (RMSE / MAE in index points, MAPE %) -> `trend_metrics`,
+   1-month-ahead test predictions and a 6-month forecast from the last month -> `trend_forecasts`,
+   chart -> figures/price_trend_forecast.png.
 
 The future nominal index assumes inflation stays at its average of the last 12 months (stated in the app).
 
@@ -45,6 +50,7 @@ TEST_SHARE = 0.20
 VALID_SHARE = 0.15      # of the train months, for LSTM early stopping
 WINDOW = 12             # LSTM input: the last 12 monthly changes
 HORIZON = 6             # months to forecast after the last data point
+HORIZONS = (1, 3, 6)    # test horizons: months ahead
 SEED = 42
 LSTM_PARAMS = {"window": WINDOW, "hidden_size": 32, "num_layers": 1, "dropout": 0.2,
                "learning_rate": 0.005, "max_epochs": 500, "patience": 40, "batch_size": 16}
@@ -68,17 +74,15 @@ def metrics(actual: np.ndarray, predicted: np.ndarray) -> dict:
 
 
 # ----------------------------------------------------------------------
-# Models: each returns (test predictions of the change, future predictions of the change)
+# Models: each returns (forecaster, hyperparameters).
+# forecaster(origin, h) -> the next h changes, using only changes[:origin + 1]
 # ----------------------------------------------------------------------
 def naive(changes: np.ndarray, n_train: int):
-    """Textbook naive forecast (random walk): next month's index = this month's index."""
-    return np.zeros(len(changes) - n_train), np.zeros(HORIZON), {"rule": "next index = last index"}
+    return (lambda origin, h: np.zeros(h)), {"rule": "next index = last index"}
 
 
 def momentum(changes: np.ndarray, n_train: int):
-    test = changes[n_train - 1:-1]                  # prediction for month t = change of month t-1
-    future = np.repeat(changes[-1], HORIZON)
-    return test, future, {"rule": "next change = last change"}
+    return (lambda origin, h: np.repeat(changes[origin], h)), {"rule": "next change = last change"}
 
 
 def arima(changes: np.ndarray, n_train: int):
@@ -87,12 +91,11 @@ def arima(changes: np.ndarray, n_train: int):
         fit = ARIMA(changes[:n_train], order=(p, 0, q)).fit()
         if best is None or fit.aic < best.aic:
             best = fit
-    # Same parameters, applied to the whole series: one-step-ahead predictions without refitting
-    full = best.apply(changes)
-    test = full.predict(start=n_train, end=len(changes) - 1)
-    future = full.forecast(HORIZON)
-    order = best.model.order
-    return test, future, {"order": list(order), "aic": round(float(best.aic), 2)}
+
+    def forecast(origin, h):
+        # Same parameters (no refitting), applied to the months up to the origin
+        return np.asarray(best.apply(changes[:origin + 1]).forecast(h))
+    return forecast, {"order": list(best.model.order), "aic": round(float(best.aic), 2)}
 
 
 class LSTMNet(torch.nn.Module):
@@ -125,7 +128,6 @@ def lstm(changes: np.ndarray, n_train: int):
     n_fit = int(n_train * (1 - VALID_SHARE))
     X_fit, y_fit = windows(z, range(WINDOW, n_fit))
     X_val, y_val = windows(z, range(n_fit, n_train))
-    X_test, _ = windows(z, range(n_train, len(z)))
 
     model = LSTMNet(p["hidden_size"], p["num_layers"], p["dropout"])
     opt = torch.optim.Adam(model.parameters(), lr=p["learning_rate"])
@@ -150,16 +152,16 @@ def lstm(changes: np.ndarray, n_train: int):
     model.load_state_dict(best_state)
     model.eval()
 
-    with torch.no_grad():
-        test_z = model(X_test).numpy()
-        # Future: feed each prediction back in as the newest input (recursive forecast)
-        history, future_z = list(z[-WINDOW:]), []
-        for _ in range(HORIZON):
-            x = torch.tensor(history[-WINDOW:], dtype=torch.float32)[None, :, None]
-            future_z.append(model(x).item())
-            history.append(future_z[-1])
-    inverse = lambda v: scaler.inverse_transform(np.asarray(v)[:, None]).ravel()  # noqa: E731
-    return inverse(test_z), inverse(future_z), {**p, "best_epoch": best_epoch + 1}
+    def forecast(origin, h):
+        # Feed each prediction back in as the newest input (recursive forecast)
+        history, out = list(z[origin + 1 - WINDOW:origin + 1]), []
+        with torch.no_grad():
+            for _ in range(h):
+                x = torch.tensor(history[-WINDOW:], dtype=torch.float32)[None, :, None]
+                out.append(model(x).item())
+                history.append(out[-1])
+        return scaler.inverse_transform(np.array(out)[:, None]).ravel()
+    return forecast, {**p, "best_epoch": best_epoch + 1}
 
 
 # ----------------------------------------------------------------------
@@ -170,46 +172,58 @@ def main():
     df = load_index(engine)
     changes = df["change"].to_numpy()
     level = df["real_index"].to_numpy()
+    period = df["period"]
     n_train = int(len(df) * (1 - TEST_SHARE))
-    test_period = df["period"].iloc[n_train:]
-    actual = level[n_train:]
-    previous = level[n_train - 1:-1]                 # true index of the month before each test month
+    last = len(df) - 1
 
     # Future nominal index: real forecast * CPI, with CPI growing at its average of the last 12 months
     monthly_inflation = (df["cpi_2023"].iloc[-1] / df["cpi_2023"].iloc[-13]) ** (1 / 12)
-    future_period = pd.date_range(df["period"].iloc[-1] + pd.offsets.MonthBegin(), periods=HORIZON, freq="MS")
+    future_period = pd.date_range(period.iloc[-1] + pd.offsets.MonthBegin(), periods=HORIZON, freq="MS")
     future_cpi = df["cpi_2023"].iloc[-1] * monthly_inflation ** np.arange(1, HORIZON + 1)
 
-    print(f"{len(df)} monthly changes: train {df['period'].iloc[0]:%Y-%m} .. {df['period'].iloc[n_train - 1]:%Y-%m} "
-          f"({n_train}), test {test_period.iloc[0]:%Y-%m} .. {test_period.iloc[-1]:%Y-%m} ({len(test_period)})")
+    print(f"{len(df)} monthly changes: train {period.iloc[0]:%Y-%m} .. {period.iloc[n_train - 1]:%Y-%m} "
+          f"({n_train}), test {period.iloc[n_train]:%Y-%m} .. {period.iloc[-1]:%Y-%m} ({len(df) - n_train})")
 
-    results = {}
     with engine.begin() as c:
         c.execute(text("DELETE FROM trend_forecasts"))
+    # Test months whose origin h = 6 months earlier is a train or test month: same targets for every horizon
+    targets = list(range(n_train + max(HORIZONS) - 1, len(df)))
+    results, table = {}, {}
     for name, fn in [("Naive", naive), ("Momentum", momentum), ("ARIMA", arima), ("LSTM", lstm)]:
         start = time.time()
-        test_change, future_change, params = fn(changes, n_train)
+        forecast, params = fn(changes, n_train)
         seconds = time.time() - start
-        pred = previous * np.exp(test_change)
-        future_real = level[-1] * np.exp(np.cumsum(future_change))
-        m = metrics(actual, pred)
-        results[name] = {"pred": pred, "future": future_real, **m}
-        print(f"{name:8} RMSE {m['rmse']:6.2f}  MAE {m['mae']:6.2f}  MAPE {m['mape']:5.2f}%   {seconds:5.1f}s   {params}")
 
+        # 1 month ahead for every test month (chart and `trend_forecasts`)
+        pred = np.array([level[t - 1] * np.exp(forecast(t - 1, 1)[0]) for t in range(n_train, len(df))])
+        results[name] = {"pred": pred}
+        # Metrics: the same target months for every horizon, so the horizons can be compared
+        for h in HORIZONS:
+            h_pred = np.array([level[t - h] * np.exp(forecast(t - h, h).sum()) for t in targets])
+            m = metrics(level[targets], h_pred)
+            table[(name, h)] = m["mape"]
+            with engine.begin() as c:
+                c.execute(text("INSERT INTO trend_metrics (model_name, horizon, test_start, test_end, rmse, mae, "
+                               "mape, hyperparameters, train_seconds) VALUES (:n, :h, :s, :e, :rmse, :mae, :mape, "
+                               "CAST(:p AS JSONB), :t)"),
+                          {"n": name, "h": h, "s": period.iloc[targets[0]].date(), "e": period.iloc[-1].date(),
+                           **{k: round(v, 4) for k, v in m.items()}, "p": json.dumps(params), "t": round(seconds, 2)})
+
+        future_real = level[-1] * np.exp(np.cumsum(forecast(last, HORIZON)))
+        results[name]["future"] = future_real
         rows = pd.concat([
-            pd.DataFrame({"model_name": name, "period": test_period, "source": "test", "real_index": pred,
-                          "kfe_2023": pred * df["cpi_2023"].iloc[n_train:] / 100, "actual_real": actual}),
+            pd.DataFrame({"model_name": name, "period": period.iloc[n_train:], "source": "test", "real_index": pred,
+                          "kfe_2023": pred * df["cpi_2023"].iloc[n_train:] / 100, "actual_real": level[n_train:]}),
             pd.DataFrame({"model_name": name, "period": future_period, "source": "future",
                           "real_index": future_real, "kfe_2023": future_real * future_cpi / 100}),
         ]).round({"real_index": 4, "kfe_2023": 4, "actual_real": 4})
         with engine.begin() as c:
-            c.execute(text("INSERT INTO trend_metrics (model_name, test_start, test_end, rmse, mae, mape, "
-                           "hyperparameters, train_seconds) VALUES (:n, :s, :e, :rmse, :mae, :mape, "
-                           "CAST(:h AS JSONB), :t)"),
-                      {"n": name, "s": test_period.iloc[0].date(), "e": test_period.iloc[-1].date(),
-                       **{k: round(v, 4) for k, v in m.items()}, "h": json.dumps(params), "t": round(seconds, 2)})
             rows.to_sql("trend_forecasts", c, if_exists="append", index=False)
+        print(f"{name:8} trained in {seconds:5.1f}s   {params}")
 
+    print("\nTest MAPE (%) by forecast horizon (months ahead):")
+    print(pd.Series(table).unstack().reindex(results.keys()).rename(columns=lambda h: f"{h} month").round(2)
+          .to_string())
     print(f"\nFuture nominal index assumes {monthly_inflation - 1:.2%} monthly inflation (last 12-month average).")
     print("Real index forecast (2023 average = 100):")
     print(pd.DataFrame({k: v["future"] for k, v in results.items()},

@@ -100,7 +100,7 @@ emlak/
 | `district_price_history` | Median price per m² and listing count per district and period |
 | `v_district_price_change` | View: 2020 vs 2022 change per district (districts with ≥ 50 listings in both periods) |
 | `price_index`   | Monthly Istanbul house price index, CPI and real index (2010-01 onwards, 2023 average = 100) |
-| `trend_metrics` | Test-set RMSE / MAE / MAPE of the Naive, Momentum, ARIMA and LSTM trend models |
+| `trend_metrics` | Test-set RMSE / MAE / MAPE of the Naive, Momentum, ARIMA and LSTM trend models, 1, 3 and 6 months ahead |
 | `trend_forecasts` | Their test-set predictions and 6-month forecasts |
 
 ## Cleaning rules
@@ -225,7 +225,7 @@ Since the models predict log(TL), a SHAP value *s* is roughly a (e<sup>s</sup> �
 | Price change 2020–2022 | Change in median price per m² per district | `v_district_price_change` |
 | Model comparison | RMSE / MAE / MAPE / R² of every model for each split, with hyperparameters | `models` + `metrics` |
 | Explainability | SHAP figures, including the effect of usage status on rent | `figures/` |
-| Price trend - LSTM | Istanbul house price index, test predictions and 6-month forecast of each model, error table | `price_index`, `trend_metrics`, `trend_forecasts` |
+| Price trend - LSTM | Istanbul house price index, test predictions and 6-month forecast of each model, errors 1 / 3 / 6 months ahead | `price_index`, `trend_metrics`, `trend_forecasts` |
 
 The Predict tab also shows an approximate value at today's prices: the estimate multiplied by the change in the
 Istanbul house price index since February 2022 (Istanbul-wide, not adjusted for district or home type).
@@ -275,24 +275,30 @@ A separate time-series module forecasts the Istanbul house price index month by 
   - **Momentum:** this month's change repeats next month
   - **ARIMA** (`statsmodels`): ARIMA(p, 0, q) on the changes, (p, q) chosen by AIC on the training months
   - **LSTM** (PyTorch): the last 12 monthly changes → next change; 32 hidden units, dropout 0.2, Adam, early stopping
-- Each model predicts one month ahead using only the months before it. Errors are measured on the index level.
+- **Test:** every target month is forecast 1, 3 and 6 months ahead, each time using only the months up to the
+  forecast origin (multi-month forecasts feed each predicted change back in). All horizons are scored on the same
+  36 target months (November 2023 – October 2026). Errors are measured on the index level.
 
-| Model | MAPE | MAE (index points) | RMSE (index points) |
+| Model | MAPE 1 month | MAPE 3 months | MAPE 6 months |
 |---|---:|---:|---:|
-| **Naive** | **1.45%** | **1.25** | **1.71** |
-| LSTM | 1.50% | 1.30 | 1.76 |
-| ARIMA (1,0,1) | 1.57% | 1.37 | 1.84 |
-| Momentum | 2.08% | 1.78 | 2.36 |
+| LSTM | **1.38%** | 2.62% | 5.84% |
+| Naive | 1.42% | 2.54% | **4.91%** |
+| ARIMA (1,0,1) | 1.46% | **2.39%** | 5.78% |
+| Momentum | 2.05% | 4.50% | 9.53% |
 
-LSTM beats ARIMA and Momentum but not the naive forecast. With about 200 monthly values and a test period
-(2023–2026) that behaves differently from the training period (the 2021–2023 boom), next month's real index is
-hard to predict better than "no change". All models expect the real index to stay roughly flat for the next six
-months. The future nominal index assumes inflation stays at its average of the last 12 months.
+No model is clearly better than the naive forecast. LSTM is best one month ahead and ARIMA three months ahead,
+but the gaps are small: with other random seeds the LSTM's 6-month error ranges from 5.4% to 5.9%, and if the first
+test months (the sharp fall after the May 2023 peak) are included, Naive is also best one month ahead (1.45% vs
+LSTM 1.50%). Six months ahead "no change" wins: the models carry past trends forward and the error grows.
+With about 200 monthly values and a test period (2023–2026) that behaves differently from the training period
+(the 2021–2023 boom), the real index is hard to predict better than a random walk. All models expect the real
+index to stay roughly flat for the next six months. The future nominal index assumes inflation stays at its
+average of the last 12 months.
 
 ![Price trend](figures/price_trend_forecast.png)
 
 ```sql
-SELECT model_name, mape, mae, rmse FROM trend_metrics ORDER BY mape;
+SELECT model_name, horizon, mape, mae, rmse FROM trend_metrics ORDER BY horizon, mape;
 ```
 
 ## Data

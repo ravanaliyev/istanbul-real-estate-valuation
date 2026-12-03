@@ -20,11 +20,12 @@ CREATE TABLE price_index (
     real_index   NUMERIC(10,4) NOT NULL           -- 100 * kfe_2023 / cpi_2023 (house prices after inflation)
 );
 
--- Test-set error of each model (one-step-ahead forecasts, index level)
+-- Test-set error of each model per forecast horizon (index level)
 CREATE TABLE trend_metrics (
     metric_id        SERIAL PRIMARY KEY,
     model_name       VARCHAR(20) NOT NULL,        -- Naive, Momentum, ARIMA, LSTM
-    test_start       DATE NOT NULL,
+    horizon          SMALLINT NOT NULL,           -- months ahead: 1, 3 or 6
+    test_start       DATE NOT NULL,               -- first test month that can be forecast h months ahead
     test_end         DATE NOT NULL,
     rmse             NUMERIC(10,4),               -- in real-index points
     mae              NUMERIC(10,4),               -- in real-index points
