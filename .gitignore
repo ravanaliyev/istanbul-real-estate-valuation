@@ -16,11 +16,7 @@ catboost_info/
 # Trained models (re-created by train_models.py)
 models/
 
-# Course document (belongs to the instructor, not shared)
-*.docx
-
-# Local assistant notes (not part of the project)
-CLAUDE.md
-
-# Personal notes and course documents (not part of the project)
+# Local notes and documents (not part of the project)
 notes/
+*.docx
+*.pptx

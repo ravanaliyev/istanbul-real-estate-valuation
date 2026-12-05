@@ -7,22 +7,40 @@ and shown in a Streamlit app.
 
 > Prices reflect market conditions in early 2022 (listings from late 2021 to February 2022).
 
+![Streamlit app](figures/app_predict.png)
+
+## Key results
+
+- **Sale price:** tuned LightGBM, test R² **0.885**, MAPE **20.1%** (22,491 listings, 4 models compared).
+- **Monthly rent:** tuned CatBoost, test R² **0.614**, MAPE **21.8%** (5,216 listings with a declared rent; rent data is smaller and noisier).
+- **Explainability (SHAP):** district, neighborhood and area drive both price and rent; homes with a tenant get about 7% lower predicted rent.
+- **Price change 2020 → 2022:** median price per m² rose **+184%** (+186% like-for-like).
+- **Price trend (LSTM vs Naive / Momentum / ARIMA):** the LSTM is best one month ahead (MAPE 1.39%), but no model clearly beats a random walk.
+
+**Tech stack:** Python, PostgreSQL (SQLAlchemy, psycopg2), pandas, scikit-learn, LightGBM, CatBoost, SHAP,
+statsmodels, PyTorch, Streamlit.
+
+## Data
+
+All three files are in the `data/` folder.
+
+- `HouseData.csv`: Istanbul for-sale listings (late 2021 – February 2022), including the declared rental income.
+- `istanbul_house_prices_202x.csv`: Istanbul for-sale listings (December 2019 – January 2020), used only for district-level price change.
+- `tcmb_kfe_tufe.xlsx`: CBRT EVDS export (evds2.tcmb.gov.tr), monthly Istanbul House Price Index and CPI from January 2010.
+
+The rent model is trained on listings where the seller declared a rental income (`RentalIncome`). Some of these values
+reflect an existing rental contract and some are the seller's own estimate.
+
 ## Setup (macOS)
 
 1. Install **Postgres.app** (postgresapp.com), open it and click **Initialize**.
-2. Make sure the project folder looks like this (see [Project structure](#project-structure)):
-   ```
-   emlak/
-   ├── data/            HouseData.csv, istanbul_house_prices_202x.csv, tcmb_kfe_tufe.xlsx
-   ├── sql/             schema.sql, schema_price_index.sql
-   ├── src/             Python scripts and the Streamlit app
-   ├── figures/         SHAP figures
-   ├── README.md
-   └── requirements.txt
+2. Clone the repository:
+   ```bash
+   git clone https://github.com/ravanaliyev/istanbul-real-estate-valuation.git
    ```
 3. In a terminal, from the project root (all commands below are run from there):
    ```bash
-   cd emlak
+   cd istanbul-real-estate-valuation
    python3 -m venv venv
    source venv/bin/activate
    pip install -r requirements.txt
@@ -62,7 +80,7 @@ export DATABASE_URL="postgresql+psycopg2://user:password@localhost:5432/emlak"
 ## Project structure
 
 ```
-emlak/
+istanbul-real-estate-valuation/
 ├── data/                  source files (2022 listings, 2020 listings, CBRT price indices)
 ├── sql/                   schema.sql: tables, views and constraints; schema_price_index.sql: trend tables;
 │                          sample_queries.sql: example queries
@@ -77,7 +95,7 @@ emlak/
 │   ├── train_lstm.py      Naive / Momentum / ARIMA / LSTM forecast of the price index
 │   ├── app.py             Streamlit app
 │   └── ui_style.py        app styling
-├── figures/               ER diagram, SHAP figures and the price trend chart (PNG)
+├── figures/               ER diagram, SHAP figures, price trend chart and app screenshot (PNG)
 ├── models/                saved best models (created by the training scripts, not in git)
 ├── .streamlit/            app theme (config.toml)
 ├── README.md
@@ -307,13 +325,7 @@ average of the last 12 months.
 SELECT model_name, horizon, mape, mae, rmse FROM trend_metrics ORDER BY horizon, mape;
 ```
 
-## Data
+## License
 
-Both files are in the `data/` folder.
-
-- `HouseData.csv`: Istanbul for-sale listings (late 2021 – February 2022), including the declared rental income.
-- `istanbul_house_prices_202x.csv`: Istanbul for-sale listings (December 2019 – January 2020), used only for district-level price change.
-- `tcmb_kfe_tufe.xlsx`: CBRT EVDS export (evds2.tcmb.gov.tr), monthly Istanbul House Price Index and CPI from January 2010.
-
-The rent model is trained on listings where the seller declared a rental income (`RentalIncome`). Some of these values
-reflect an existing rental contract and some are the seller's own estimate.
+The code is released under the [MIT License](LICENSE). The data files in `data/` come from third-party sources
+(public listing data and CBRT EVDS); their rights remain with the original owners.
