@@ -25,7 +25,9 @@ statsmodels, PyTorch, Streamlit.
 All three files are in the `data/` folder.
 
 - `HouseData.csv`: Istanbul for-sale listings (late 2021 – February 2022), including the declared rental income.
+  Source: [House Price Dataset](https://www.kaggle.com/datasets/aselasel/house-price-dataset) (Kaggle).
 - `istanbul_house_prices_202x.csv`: Istanbul for-sale listings (December 2019 – January 2020), used only for district-level price change.
+  Source: [Istanbul House Prices 202x](https://www.kaggle.com/datasets/ugurhandasdemir/istanbul-house-prices-202x-csv) (Kaggle).
 - `tcmb_kfe_tufe.xlsx`: CBRT EVDS export (evds2.tcmb.gov.tr), monthly Istanbul House Price Index and CPI from January 2010.
 
 The rent model is trained on listings where the seller declared a rental income (`RentalIncome`). Some of these values
@@ -328,4 +330,4 @@ SELECT model_name, horizon, mape, mae, rmse FROM trend_metrics ORDER BY horizon,
 ## License
 
 The code is released under the [MIT License](LICENSE). The data files in `data/` come from third-party sources
-(public listing data and CBRT EVDS); their rights remain with the original owners.
+(Kaggle datasets and CBRT EVDS, linked in [Data](#data)); their rights remain with the original owners.
