@@ -1,19 +1,6 @@
 """
-Explain the price and rent models with SHAP.
-
-For each target the tuned tree model (LightGBM or CatBoost) with the lowest validation RMSE is
-taken from the `models` table, refit on the training set with its stored hyperparameters, and
-explained on the test set with SHAP (TreeExplainer).
-
-Because the models predict log1p(TL), a SHAP value s means "this feature changes the prediction
-by roughly (exp(s) - 1) × 100 percent" compared with the average listing.
-
-Figures are written to figures/:
-    shap_importance_<target>.png   mean |SHAP| per feature (global importance)
-    shap_summary_<target>.png      beeswarm: every test listing, every feature
-    rent_usage_status_effect.png   effect of usage status (empty / tenant / owner) on rent
-
-Run train_models.py and tune_models.py first.
+SHAP plots for the best tuned tree model of each target (run tune_models.py first).
+Models predict log1p(TL), so a SHAP value s is about (exp(s) - 1) * 100 %.
 """
 
 import matplotlib
@@ -35,7 +22,6 @@ USAGE_LABELS = {"Boş": "Empty", "Kiracı Oturuyor": "Tenant", "Mülk Sahibi Otu
 
 
 def best_tree_model(engine, target):
-    """Latest tuned LightGBM / CatBoost run with the lowest validation RMSE."""
     with engine.connect() as c:
         rows = c.execute(text("""
             SELECT DISTINCT ON (m.model_name) m.model_id, m.model_name, m.hyperparameters, x.rmse
@@ -65,7 +51,7 @@ def shap_values(model, X):
     if isinstance(model, LGBMRegressor):
         X = tm.as_category(X, model.category_map_)
         return shap.TreeExplainer(model).shap_values(X)
-    # CatBoost computes exact SHAP values itself; the last column is the base value
+    # catboost has its own shap, last column is the base value
     return model.get_feature_importance(Pool(X, cat_features=tm.CAT_FEATURES), type="ShapValues")[:, :-1]
 
 
@@ -82,7 +68,7 @@ def plot_importance(sv, target, model_name):
 
 
 def plot_summary(sv, X, target, model_name):
-    # Categories are shown by their code for the colour scale; numeric features keep their values
+    # categories as codes so they get a colour
     Xn = X.copy()
     for c in tm.CAT_FEATURES:
         Xn[c] = Xn[c].astype("category").cat.codes
@@ -94,7 +80,6 @@ def plot_summary(sv, X, target, model_name):
 
 
 def plot_usage_status(sv, X, rents, model_name):
-    """Average SHAP effect of usage status on rent, as a percentage."""
     col = tm.FEATURES.index("usage_status")
     effect = (pd.DataFrame({"status": X["usage_status"].values, "shap": sv[:, col]})
               .groupby("status")["shap"].mean())

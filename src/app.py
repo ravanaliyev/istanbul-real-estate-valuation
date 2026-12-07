@@ -1,17 +1,4 @@
-"""
-Streamlit app: Istanbul Real Estate Valuation & Rent Prediction
-
-Tabs
-    Predict             price + rent estimate for a new home; every estimate is saved to `predictions`
-    Prediction history  estimates made in the app, read back from the database
-    Price change        district price per m², 2020 vs 2022 (v_district_price_change)
-    Model comparison    test / validation metrics of every trained model (models + metrics)
-    Explainability      SHAP figures from explain_models.py
-    Price trend - LSTM  Istanbul house price index: Naive / Momentum / ARIMA / LSTM errors (1, 3, 6 months ahead) and forecast
-
-Run:
-    streamlit run src/app.py
-"""
+"""Streamlit app. Run from the project root: streamlit run src/app.py"""
 
 import json
 
@@ -26,11 +13,11 @@ import train_models as tm
 import ui_style as ui
 from config import DB_URL, FIG_DIR, MODEL_DIR
 
-st.set_page_config(page_title="Istanbul Real Estate Valuation", page_icon="🏠", layout="wide",
+st.set_page_config(page_title="Istanbul Real Estate Valuation", layout="wide",
                    initial_sidebar_state="collapsed")
 ui.apply()
 
-# Category values are stored in Turkish (as in the source data); these are their English labels
+# english labels for the turkish category values
 LABELS = {
     "Daire": "Apartment", "Residence": "Residence",
     "Boş": "Empty", "Kiracı Oturuyor": "Tenant", "Mülk Sahibi Oturuyor": "Owner",
@@ -54,9 +41,7 @@ def label(value: str) -> str:
     return LABELS.get(value, value)
 
 
-# ----------------------------------------------------------------------
-# Data and models (cached)
-# ----------------------------------------------------------------------
+# data and models (cached)
 @st.cache_resource
 def get_engine():
     return create_engine(DB_URL)
@@ -76,13 +61,12 @@ def load_model(target: str):
 
 @st.cache_data
 def load_options():
-    """Possible values for every input, taken from the cleaned listings."""
     df = tm.load_listings(get_engine())
     options = {c: sorted(df[c].unique(), key=lambda v: (v == "Unknown", v)) for c in tm.CATEGORICAL}
     neighborhoods = (df[["district", "neighborhood"]].drop_duplicates()
                      .assign(name=lambda d: d["neighborhood"].str.split(" / ").str[1]))
     medians = df[tm.NUMERIC].median()
-    # Room layouts as written in Turkish listings: "2+1" = 2 rooms + 1 living room (rooms, living_rooms)
+    # "2+1" = 2 rooms + 1 living room
     layouts = df.groupby(["rooms", "living_rooms"], dropna=False).size()
     options["layout"] = [(float(r), None if pd.isna(lv) else int(lv)) for (r, lv), n in layouts.items() if n >= 10]
     return options, neighborhoods, medians
@@ -111,7 +95,7 @@ def save_prediction(model_id: int, inputs: dict, predicted: float):
 
 @st.cache_data(ttl=600)
 def kfe_since_listings():
-    """Nominal Istanbul KFE now / KFE in Feb 2022 (when the listings were collected); None if not loaded."""
+    # KFE now / KFE in Feb 2022
     try:
         df = query("SELECT period, kfe FROM price_index WHERE period IN "
                    "('2022-02-01', (SELECT MAX(period) FROM price_index)) ORDER BY period")
@@ -123,31 +107,27 @@ def kfe_since_listings():
 
 
 def settings_text(model: str, params: dict | None) -> str:
-    """One readable line per model: **LightGBM**: learning_rate = `0.03`, num_leaves = `63`, ..."""
     if not params:
         return f"**{model}**: default settings"
     params = dict(params)
-    if "rule" in params:                       # Naive / Momentum: a rule, not a setting
+    if "rule" in params:
         return f"**{model}**: {params['rule']}"
     search = params.pop("search", None)
-    text = ", ".join(f"{k} = `{v:.4g}`" if isinstance(v, float) else f"{k} = `{v}`"   # floats: 4 significant digits
+    text = ", ".join(f"{k} = `{v:.4g}`" if isinstance(v, float) else f"{k} = `{v}`"
                      for k, v in sorted(params.items()))
     return f"**{model}**: {text}" + (f"  \n_{search}_" if search else "")
 
 
 def choose(container, title: str, options: list, default=None, format_func=label, **kwargs):
-    """Dropdown that starts at `default` and shows English labels for the Turkish category values."""
     index = options.index(default) if default in options else 0
     return container.selectbox(title, options, index=index, format_func=format_func, **kwargs)
 
 
-# ----------------------------------------------------------------------
-# Tabs
-# ----------------------------------------------------------------------
+# tabs
 def tab_predict():
     options, neighborhoods, medians = load_options()
     form, result = st.columns([3, 2], gap="large")
-    x = {}   # the inputs of the model, filled by the form below
+    x = {}
 
     with form:
         with st.container(border=True, key="panel_location"):
@@ -207,7 +187,7 @@ def tab_predict():
         save_prediction(price_meta["model_id"], x, price)
         save_prediction(rent_meta["model_id"], x, rent)
 
-        # Likely range = ± the average test-set error (MAPE): about 20% for price, 22% for rent
+        # range from the test MAPE (~20% price, ~22% rent)
         ui.cards([
             ("Estimated price", f"{price:,.0f} TL",
              f"Likely range {price * 0.8:,.0f} – {price * 1.2:,.0f} TL · {price_meta['model_name']}", "main"),
@@ -375,7 +355,6 @@ def tab_trend():
     fc[["real_index", "kfe_2023"]] = fc[["real_index", "kfe_2023"]].astype(float)
     mt[["rmse", "mae", "mape"]] = mt[["rmse", "mae", "mape"]].astype(float)
     index["period"], fc["period"] = pd.to_datetime(index["period"]), pd.to_datetime(fc["period"])
-    # One row per model: MAPE for each horizon, MAE / RMSE one month ahead
     one = mt[mt["horizon"] == 1].set_index("model")
     errors = mt.pivot(index="model", columns="horizon", values="mape").add_prefix("mape_")
     errors = errors.join(one[["mae", "rmse", "train_seconds"]]).sort_values("mape_1").reset_index()
@@ -443,7 +422,6 @@ def tab_trend():
             st.markdown(settings_text(model, one.loc[model, "hyperparameters"]))
 
 
-# ----------------------------------------------------------------------
 ui.hero("Istanbul · 2022 market", "Real Estate Valuation & Rent Prediction",
         "Estimate the fair market value and monthly rent of an Istanbul apartment with regression "
         "models trained on real listings stored in PostgreSQL.",

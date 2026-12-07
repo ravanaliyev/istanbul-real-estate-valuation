@@ -1,11 +1,11 @@
-"""Settings shared by every script: database connection and project folders."""
+"""Database connection and project folders, used by all scripts."""
 
 import os
 from pathlib import Path
 
-# Postgres.app default: your macOS user, no password. Override with the DATABASE_URL environment variable.
+# Postgres.app default (mac user, no password), can be changed with DATABASE_URL
 DB_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://localhost:5432/emlak")
-BASE_DIR = Path(__file__).resolve().parent.parent  # project root (this file is in src/)
+BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 SQL_DIR = BASE_DIR / "sql"
 MODEL_DIR = BASE_DIR / "models"

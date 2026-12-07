@@ -1,16 +1,8 @@
--- =====================================================================
--- Istanbul house price index and its forecasts (LSTM module)
---
--- Flow:  data/tcmb_kfe_tufe.xlsx (CBRT EVDS) -> price_index (load_price_index.py)
---        price_index -> Naive / Momentum / ARIMA / LSTM (train_lstm.py) -> trend_metrics / trend_forecasts
---
--- These tables are separate from schema.sql: load_data.py does NOT drop them.
--- load_price_index.py runs this file, so it rebuilds only these three tables.
--- =====================================================================
+-- Price index tables (load_price_index.py, train_lstm.py). load_data.py does not drop these.
 
 DROP TABLE IF EXISTS trend_forecasts, trend_metrics, price_index CASCADE;
 
--- Monthly index values. Both series are rebased so that their 2023 average = 100.
+-- monthly values, rebased to 2023 average = 100
 CREATE TABLE price_index (
     period       DATE PRIMARY KEY,                -- first day of the month
     kfe          NUMERIC(10,2) NOT NULL,          -- Istanbul House Price Index (TP.KFE.TR10), as published (2023=100)
@@ -20,7 +12,7 @@ CREATE TABLE price_index (
     real_index   NUMERIC(10,4) NOT NULL           -- 100 * kfe_2023 / cpi_2023 (house prices after inflation)
 );
 
--- Test-set error of each model per forecast horizon (index level)
+-- test errors per horizon
 CREATE TABLE trend_metrics (
     metric_id        SERIAL PRIMARY KEY,
     model_name       VARCHAR(20) NOT NULL,        -- Naive, Momentum, ARIMA, LSTM
@@ -35,7 +27,6 @@ CREATE TABLE trend_metrics (
     trained_at       TIMESTAMP NOT NULL DEFAULT now()
 );
 
--- Test-set predictions (source = 'test') and future months (source = 'future')
 CREATE TABLE trend_forecasts (
     forecast_id   SERIAL PRIMARY KEY,
     model_name    VARCHAR(20) NOT NULL,

@@ -1,11 +1,4 @@
--- =====================================================================
--- Sample SQL queries for the Istanbul real estate database
---
--- Run all of them:   psql -d emlak -f sql/sample_queries.sql
--- Each query shows one way the project uses the database: reading the raw and cleaned data,
--- checking model results, and reading the price history and the price index.
--- The ER diagram of these tables is in figures/er_diagram.png.
--- =====================================================================
+-- Example queries.  psql -d emlak -f sql/sample_queries.sql
 
 
 -- 1) Data pipeline: how many rows each cleaning step removed or changed

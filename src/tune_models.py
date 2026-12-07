@@ -1,19 +1,6 @@
 """
-Hyperparameter tuning for the price and rent models.
-
-Uses exactly the same data and train / validation / test split as train_models.py.
-
-- Ridge, Lasso:      GridSearchCV over the regularisation strength alpha
-- LightGBM, CatBoost: RandomizedSearchCV over tree size, learning rate, regularisation, ...
-
-The search is scored on the VALIDATION set only (PredefinedSplit: fit on train, score on
-validation), using RMSE on the log scale (relative error). The test set is used once, after the search, to report the final metrics.
-Each tuned model is stored in `models` as e.g. 'LightGBM (tuned)', next to the baseline runs.
-The best tuned model per target (lowest validation RMSE) replaces the files in `models/`.
-
-Usage:
-    python src/tune_models.py                  # both targets
-    python src/tune_models.py --target rent    # one target
+Hyperparameter search for the price and rent models, same split as train_models.py.
+Candidates are fit on train and scored on validation, test is only used at the end.
 """
 
 import argparse
@@ -31,11 +18,10 @@ from sqlalchemy import create_engine
 import train_models as tm
 from config import DB_URL
 
-N_ITER = {"LightGBM": 30, "CatBoost": 12}   # random combinations tried per target
+N_ITER = {"LightGBM": 30, "CatBoost": 12}
 
 
-# Search score: RMSE on the log scale, i.e. the relative error. RMSE in TL is dominated by a few
-# very expensive homes / very high rents, so a search on it mostly tunes for those outliers.
+# rmse on log scale, in TL a few very expensive homes dominate it
 SCORER = "neg_root_mean_squared_error"
 
 SEARCHES = {
@@ -69,7 +55,6 @@ SEARCHES = {
 
 
 def search(name, X_tr, y_tr, X_val, y_val):
-    """Search on train -> validation, then refit the best settings on train only."""
     spec = SEARCHES[name]
     y_tr, y_val = np.asarray(y_tr), np.asarray(y_val)
     if name == "LightGBM":
@@ -77,11 +62,10 @@ def search(name, X_tr, y_tr, X_val, y_val):
         X_tr, X_val = tm.as_category(X_tr, cats), tm.as_category(X_val, cats)
     X = pd.concat([X_tr, X_val])
     y = np.concatenate([y_tr, y_val])
-    fold = PredefinedSplit(np.r_[np.full(len(X_tr), -1), np.zeros(len(X_val))])  # -1 = train only
+    fold = PredefinedSplit(np.r_[np.full(len(X_tr), -1), np.zeros(len(X_val))])
 
     if name == "CatBoost":
-        # CatBoost cannot be cloned by scikit-learn 1.9 (cat_features), so the same random search
-        # is written out by hand: sample candidates, fit on train, score on validation.
+        # sklearn 1.9 can't clone CatBoost (cat_features), so do the random search by hand
         candidates = list(ParameterSampler(spec["params"], N_ITER[name], random_state=tm.RANDOM_STATE))
         scores = [np.sqrt(np.mean((spec["estimator"]().set_params(**p).fit(X_tr, y_tr).predict(X_val) - y_val) ** 2))
                   for p in candidates]

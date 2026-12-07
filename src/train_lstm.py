@@ -1,29 +1,7 @@
 """
-Istanbul house price trend: Naive, Momentum, ARIMA and LSTM on the monthly real house price index
-
-Reads `price_index` FROM THE DATABASE (load with load_price_index.py first).
-
-1. Target: monthly log change of the real index, r_t = log(I_t / I_{t-1}).
-   Changes are close to stationary; the index level itself keeps trending.
-2. Chronological split: first 80% of the months = train, last 20% = test. No shuffling.
-3. Each model is fitted on the train months and becomes a forecaster: given the months up to an origin month,
-   it predicts the next h changes (several months ahead = feed each predicted change back in).
-     Naive     next index = this month's index (change = 0, "random walk")
-     Momentum  next change = this month's change
-     ARIMA     statsmodels ARIMA(p, 0, q) on the changes; (p, q) picked by AIC on the train set
-     LSTM      PyTorch LSTM, the last 12 changes -> next change. The scaler is fitted on train only;
-               the last 15% of the train months are used for early stopping.
-4. Test: for each target month, forecast it 1, 3 and 6 months ahead, using only the months up to the origin
-   (target - h). Predicted index = index at the origin * exp(sum of the predicted changes). Every horizon is
-   scored on the same target months (the test months that are at least 6 months after the train period).
-   Metrics per model and horizon (RMSE / MAE in index points, MAPE %) -> `trend_metrics`,
-   1-month-ahead test predictions and a 6-month forecast from the last month -> `trend_forecasts`,
-   chart -> figures/price_trend_forecast.png.
-
-The future nominal index assumes inflation stays at its average of the last 12 months (stated in the app).
-
-Usage:
-    python src/train_lstm.py
+Forecasts the monthly real house price index with Naive, Momentum, ARIMA and LSTM.
+Target is the monthly log change, first 80% of months = train, last 20% = test.
+Errors are computed 1, 3 and 6 months ahead (run load_price_index.py first).
 """
 
 import itertools
@@ -42,29 +20,27 @@ from sklearn.preprocessing import StandardScaler
 from config import DB_URL, FIG_DIR
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402  (after choosing the backend)
+import matplotlib.pyplot as plt  # noqa: E402
 
 warnings.filterwarnings("ignore", module="statsmodels")
 
 TEST_SHARE = 0.20
-VALID_SHARE = 0.15      # of the train months, for LSTM early stopping
-WINDOW = 12             # LSTM input: the last 12 monthly changes
-HORIZON = 6             # months to forecast after the last data point
-HORIZONS = (1, 3, 6)    # test horizons: months ahead
+VALID_SHARE = 0.15      # for early stopping
+WINDOW = 12
+HORIZON = 6
+HORIZONS = (1, 3, 6)
 SEED = 42
 LSTM_PARAMS = {"window": WINDOW, "hidden_size": 32, "num_layers": 1, "dropout": 0.2,
                "learning_rate": 0.005, "max_epochs": 500, "patience": 40, "batch_size": 16}
 
 
-# ----------------------------------------------------------------------
-# Data
-# ----------------------------------------------------------------------
+# data
 def load_index(engine) -> pd.DataFrame:
     df = pd.read_sql("SELECT period, kfe_2023, cpi_2023, real_index FROM price_index ORDER BY period", engine,
                      parse_dates=["period"])
     df[["kfe_2023", "cpi_2023", "real_index"]] = df[["kfe_2023", "cpi_2023", "real_index"]].astype(float)
     df["change"] = np.log(df["real_index"]).diff()
-    return df.dropna().reset_index(drop=True)    # the first month has no change
+    return df.dropna().reset_index(drop=True)
 
 
 def metrics(actual: np.ndarray, predicted: np.ndarray) -> dict:
@@ -73,10 +49,8 @@ def metrics(actual: np.ndarray, predicted: np.ndarray) -> dict:
             "mape": float(100 * np.mean(np.abs(err / actual)))}
 
 
-# ----------------------------------------------------------------------
-# Models: each returns (forecaster, hyperparameters).
-# forecaster(origin, h) -> the next h changes, using only changes[:origin + 1]
-# ----------------------------------------------------------------------
+# each model returns (forecast, params), forecast(origin, h) gives the next h changes
+# using only changes[:origin + 1]
 def naive(changes: np.ndarray, n_train: int):
     return (lambda origin, h: np.zeros(h)), {"rule": "next index = last index"}
 
@@ -93,7 +67,7 @@ def arima(changes: np.ndarray, n_train: int):
             best = fit
 
     def forecast(origin, h):
-        # Same parameters (no refitting), applied to the months up to the origin
+        # no refit, just apply the fitted params
         return np.asarray(best.apply(changes[:origin + 1]).forecast(h))
     return forecast, {"order": list(best.model.order), "aic": round(float(best.aic), 2)}
 
@@ -105,13 +79,12 @@ class LSTMNet(torch.nn.Module):
         self.dropout = torch.nn.Dropout(dropout)
         self.out = torch.nn.Linear(hidden_size, 1)
 
-    def forward(self, x):                           # x: (batch, window, 1)
+    def forward(self, x):
         h, _ = self.lstm(x)
-        return self.out(self.dropout(h[:, -1])).squeeze(-1)   # use the last time step
+        return self.out(self.dropout(h[:, -1])).squeeze(-1)
 
 
 def windows(series: np.ndarray, targets: range):
-    """Inputs = the WINDOW values before each target index."""
     X = np.stack([series[t - WINDOW:t] for t in targets])[..., None]
     y = series[list(targets)]
     return torch.tensor(X, dtype=torch.float32), torch.tensor(y, dtype=torch.float32)
@@ -122,7 +95,7 @@ def lstm(changes: np.ndarray, n_train: int):
     np.random.seed(SEED)
     p = LSTM_PARAMS
 
-    scaler = StandardScaler().fit(changes[:n_train, None])    # train months only: no information from the test set
+    scaler = StandardScaler().fit(changes[:n_train, None])    # fit on train only
     z = scaler.transform(changes[:, None]).ravel()
 
     n_fit = int(n_train * (1 - VALID_SHARE))
@@ -153,7 +126,7 @@ def lstm(changes: np.ndarray, n_train: int):
     model.eval()
 
     def forecast(origin, h):
-        # Feed each prediction back in as the newest input (recursive forecast)
+        # feed predictions back in
         history, out = list(z[origin + 1 - WINDOW:origin + 1]), []
         with torch.no_grad():
             for _ in range(h):
@@ -164,9 +137,7 @@ def lstm(changes: np.ndarray, n_train: int):
     return forecast, {**p, "best_epoch": best_epoch + 1}
 
 
-# ----------------------------------------------------------------------
-# Main
-# ----------------------------------------------------------------------
+# main
 def main():
     engine = create_engine(DB_URL)
     df = load_index(engine)
@@ -176,7 +147,7 @@ def main():
     n_train = int(len(df) * (1 - TEST_SHARE))
     last = len(df) - 1
 
-    # Future nominal index: real forecast * CPI, with CPI growing at its average of the last 12 months
+    # for the nominal forecast assume inflation stays like the last 12 months
     monthly_inflation = (df["cpi_2023"].iloc[-1] / df["cpi_2023"].iloc[-13]) ** (1 / 12)
     future_period = pd.date_range(period.iloc[-1] + pd.offsets.MonthBegin(), periods=HORIZON, freq="MS")
     future_cpi = df["cpi_2023"].iloc[-1] * monthly_inflation ** np.arange(1, HORIZON + 1)
@@ -186,7 +157,7 @@ def main():
 
     with engine.begin() as c:
         c.execute(text("DELETE FROM trend_forecasts"))
-    # Test months whose origin h = 6 months earlier is a train or test month: same targets for every horizon
+    # same target months for all horizons
     targets = list(range(n_train + max(HORIZONS) - 1, len(df)))
     results, table = {}, {}
     for name, fn in [("Naive", naive), ("Momentum", momentum), ("ARIMA", arima), ("LSTM", lstm)]:
@@ -194,10 +165,8 @@ def main():
         forecast, params = fn(changes, n_train)
         seconds = time.time() - start
 
-        # 1 month ahead for every test month (chart and `trend_forecasts`)
         pred = np.array([level[t - 1] * np.exp(forecast(t - 1, 1)[0]) for t in range(n_train, len(df))])
         results[name] = {"pred": pred}
-        # Metrics: the same target months for every horizon, so the horizons can be compared
         for h in HORIZONS:
             h_pred = np.array([level[t - h] * np.exp(forecast(t - h, h).sum()) for t in targets])
             m = metrics(level[targets], h_pred)

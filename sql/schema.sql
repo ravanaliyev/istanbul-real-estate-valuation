@@ -1,22 +1,11 @@
--- =====================================================================
--- Istanbul Real Estate Valuation & Rent Prediction - Database Schema
--- PostgreSQL 14+
---
--- Flow:  HouseData.csv -> raw_listings -> (cleaning) -> districts / neighborhoods / listings (+ cleaning_summary)
---        listings -> (model training) -> models / metrics / predictions
---        istanbul_house_prices_202x.csv -> raw_listings_2020 -> district_price_history (load_history.py)
---
--- NOTE: load_data.py runs this file, so it empties EVERY table (including model results
---       and price history). Run load_history.py again after load_data.py.
--- =====================================================================
+-- Istanbul real estate database (PostgreSQL 14+)
+-- load_data.py runs this file, so all tables here are emptied. Run load_history.py again after it.
 
 DROP VIEW  IF EXISTS v_listings, v_district_price_change;
 DROP TABLE IF EXISTS district_price_history, raw_listings_2020,
                      predictions, metrics, models, cleaning_summary, listings, neighborhoods, districts, raw_listings CASCADE;
 
--- ---------------------------------------------------------------------
--- 1) Raw data: the CSV exactly as it is (every column stored as text)
--- ---------------------------------------------------------------------
+-- the CSV as it is, all text
 CREATE TABLE raw_listings (
     source_row                 INTEGER PRIMARY KEY,   -- row number in the CSV
     district                   TEXT,
@@ -59,9 +48,7 @@ CREATE TABLE raw_listings (
     loaded_at                  TIMESTAMP NOT NULL DEFAULT now()
 );
 
--- ---------------------------------------------------------------------
--- 2) Location tables
--- ---------------------------------------------------------------------
+-- districts and neighborhoods
 CREATE TABLE districts (
     district_id  SERIAL PRIMARY KEY,
     name         VARCHAR(50) NOT NULL UNIQUE
@@ -74,9 +61,7 @@ CREATE TABLE neighborhoods (
     UNIQUE (district_id, name)
 );
 
--- ---------------------------------------------------------------------
--- 3) Cleaned listings (the table the models are trained on)
--- ---------------------------------------------------------------------
+-- cleaned listings
 CREATE TABLE listings (
     listing_id           SERIAL PRIMARY KEY,
     source_row           INTEGER NOT NULL UNIQUE REFERENCES raw_listings(source_row),
@@ -108,7 +93,7 @@ CREATE TABLE listings (
 
 CREATE INDEX idx_listings_neighborhood ON listings(neighborhood_id);
 
--- One row per cleaning step: what was done and how many rows it affected (for the report)
+-- how many rows each cleaning step changed
 CREATE TABLE cleaning_summary (
     step_no         SMALLINT PRIMARY KEY,
     step            VARCHAR(40) NOT NULL,      -- e.g. exact_duplicate, near_duplicate, price_out_of_range
@@ -120,9 +105,7 @@ CREATE TABLE cleaning_summary (
 );
 CREATE INDEX idx_neighborhoods_district ON neighborhoods(district_id);
 
--- ---------------------------------------------------------------------
--- 4) Model registry, metrics and predictions
--- ---------------------------------------------------------------------
+-- models, metrics and predictions
 CREATE TABLE models (
     model_id         SERIAL PRIMARY KEY,
     model_name       VARCHAR(50) NOT NULL,                  -- Ridge, Lasso, LightGBM, CatBoost
@@ -156,9 +139,7 @@ CREATE TABLE predictions (
 
 CREATE INDEX idx_predictions_model ON predictions(model_id);
 
--- ---------------------------------------------------------------------
--- 5) Joined view used for model training
--- ---------------------------------------------------------------------
+-- view used for training
 CREATE VIEW v_listings AS
 SELECT l.*,
        n.name AS neighborhood,
@@ -167,10 +148,7 @@ FROM listings l
 JOIN neighborhoods n ON n.neighborhood_id = l.neighborhood_id
 JOIN districts     d ON d.district_id     = n.district_id;
 
--- ---------------------------------------------------------------------
--- 6) Price history: 2020 listings and district-level price per m² over time
---    (filled by load_history.py)
--- ---------------------------------------------------------------------
+-- 2020 listings and district price history (load_history.py)
 CREATE TABLE raw_listings_2020 (
     source_row         INTEGER PRIMARY KEY,   -- row number in the CSV
     district           TEXT,
@@ -204,8 +182,7 @@ CREATE TABLE district_price_history (
     PRIMARY KEY (district_id, period)
 );
 
--- District price change between the two periods.
--- Only districts with at least 50 listings in BOTH periods are compared.
+-- only districts with at least 50 listings in both periods
 CREATE VIEW v_district_price_change AS
 SELECT d.name                                   AS district,
        a.median_price_per_m2                    AS median_2020,

@@ -1,19 +1,6 @@
 """
-Train and compare price and rent models.
-
-1. Read the cleaned listings FROM THE DATABASE (`v_listings`).
-2. For each target (price, rent) split the data once into train / validation / test
-   (70 / 15 / 15, stratified by district, random_state=42). All models use the same split.
-3. Train Ridge, Lasso, LightGBM and CatBoost on log1p(target).
-4. Convert predictions back to TL with expm1 and compute RMSE, MAE, MAPE and R² in TL.
-5. Write every model to `models`, its metrics to `metrics` and its test predictions to `predictions`.
-6. Save the best model of each target (lowest validation RMSE) to the `models/` folder.
-
-Each run adds new rows (with timestamps), so earlier results stay in the database.
-tune_models.py reuses `train_and_compare` from this file with tuned models.
-
-Usage:
-    python src/train_models.py
+Trains Ridge, Lasso, LightGBM and CatBoost for price and rent and saves the results to the database.
+The best model of each target (lowest validation RMSE) is saved to models/.
 """
 
 import json
@@ -37,37 +24,35 @@ from config import BASE_DIR, DB_URL, MODEL_DIR
 
 RANDOM_STATE = 42
 TEST_SIZE, VALIDATION_SIZE = 0.15, 0.15
-MIN_DISTRICT_SIZE = 20   # smaller districts are grouped as 'other' for stratification only
+MIN_DISTRICT_SIZE = 20   # only for stratify
 
 NUMERIC = ["gross_m2", "net_m2", "rooms", "living_rooms", "bathrooms",
            "building_age", "building_floors", "floor"]
 AREA = ["gross_m2", "net_m2"]
 CATEGORICAL = ["property_type", "heating_type", "furnishing", "usage_status", "construction_status",
                "title_status", "structure_type", "in_complex", "loan_eligible", "swap", "district"]
-HIGH_CARDINALITY = ["neighborhood"]   # ~730 values: target encoding for linear models
-CAT_FEATURES = CATEGORICAL + HIGH_CARDINALITY   # every text column (tree models read them directly)
+HIGH_CARDINALITY = ["neighborhood"]   # ~730 values
+CAT_FEATURES = CATEGORICAL + HIGH_CARDINALITY
 FEATURES = NUMERIC + CAT_FEATURES
-# The price is never used as a feature of the rent model (it would leak the target).
+# price is not a feature of the rent model
 
 
-# ----------------------------------------------------------------------
-# Data
-# ----------------------------------------------------------------------
+# data
 def load_listings(engine) -> pd.DataFrame:
     df = pd.read_sql("SELECT * FROM v_listings", engine)
     df["price"] = df["price"].astype(float)
     df["rent"] = df["rent"].astype(float)
     df[NUMERIC] = df[NUMERIC].astype(float)
-    # Missing categories become their own level; booleans become text ('True' / 'False' / 'Unknown')
+    # missing -> 'Unknown'
     for c in CATEGORICAL:
         df[c] = df[c].astype(object).where(df[c].notna(), "Unknown").astype(str)
-    # Neighborhood names repeat across districts, so make them unique
+    # same neighborhood name can be in different districts
     df["neighborhood"] = df["district"] + " / " + df["neighborhood"]
     return df
 
 
 def split(df: pd.DataFrame):
-    """70 / 15 / 15 split, stratified by district so every district appears in every part."""
+    # 70 / 15 / 15, stratified by district
     counts = df["district"].value_counts()
     strata = df["district"].where(df["district"].map(counts) >= MIN_DISTRICT_SIZE, "other")
     train_val, test = train_test_split(df, test_size=TEST_SIZE, stratify=strata,
@@ -78,12 +63,9 @@ def split(df: pd.DataFrame):
     return train, val, test
 
 
-# ----------------------------------------------------------------------
-# Models
-# ----------------------------------------------------------------------
+# models
 def linear_pipeline(model) -> Pipeline:
-    # Areas enter as log(m²): with a log target this means "1% more area -> x% higher price".
-    # In raw m² a linear model extrapolates exponentially for very large homes.
+    # log of area, otherwise very big homes get crazy predictions
     pre = ColumnTransformer([
         ("area", Pipeline([("impute", SimpleImputer(strategy="median")),
                            ("log", FunctionTransformer(np.log1p)),
@@ -97,15 +79,14 @@ def linear_pipeline(model) -> Pipeline:
 
 
 def category_map(X: pd.DataFrame) -> dict:
-    """The categories seen in the training data, per text column (needed by LightGBM)."""
     return {c: sorted(X[c].unique()) for c in CAT_FEATURES}
 
 
 def as_category(X: pd.DataFrame, categories: dict) -> pd.DataFrame:
-    """LightGBM reads pandas 'category' columns natively; use the training categories everywhere."""
+    # lightgbm needs category dtype with the same categories as in training
     X = X.copy()
     for c, cats in categories.items():
-        X[c] = pd.Categorical(X[c].where(X[c].isin(cats)), categories=cats)   # unseen -> missing
+        X[c] = pd.Categorical(X[c].where(X[c].isin(cats)), categories=cats)
     return X
 
 
@@ -125,7 +106,7 @@ def train_lightgbm(X_tr, y_tr, X_val, y_val):
               "random_state": RANDOM_STATE, "verbose": -1}
     cats = category_map(X_tr)
     model = LGBMRegressor(**params)
-    # Early stopping on the validation set: stop adding trees when validation error stops improving
+    # early stopping on validation
     model.fit(as_category(X_tr, cats), y_tr, eval_X=(as_category(X_val, cats),), eval_y=(y_val,),
               callbacks=[early_stopping(200, verbose=False), log_evaluation(0)])
     model.category_map_ = cats
@@ -147,7 +128,6 @@ MODELS = {"Ridge": train_ridge, "Lasso": train_lasso,
 
 
 def predict_tl(model, X: pd.DataFrame) -> np.ndarray:
-    """Predict on the log scale and convert back to TL."""
     if isinstance(model, LGBMRegressor):
         X = as_category(X, model.category_map_)
     return np.expm1(model.predict(X))
@@ -156,13 +136,11 @@ def predict_tl(model, X: pd.DataFrame) -> np.ndarray:
 def metrics_tl(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     return {"rmse": float(np.sqrt(mean_squared_error(y_true, y_pred))),
             "mae": float(mean_absolute_error(y_true, y_pred)),
-            "mape": float(100 * mean_absolute_percentage_error(y_true, y_pred)),   # in percent
+            "mape": float(100 * mean_absolute_percentage_error(y_true, y_pred)),
             "r2": float(r2_score(y_true, y_pred))}
 
 
-# ----------------------------------------------------------------------
-# Database
-# ----------------------------------------------------------------------
+# database
 def save_results(engine, name, target, params, seconds, scores, test, test_pred) -> int:
     with engine.begin() as c:
         model_id = c.execute(text(
@@ -194,15 +172,9 @@ def save_best(name, target, model, model_id):
     return path
 
 
-# ----------------------------------------------------------------------
-# Train, evaluate and save (shared with tune_models.py)
-# ----------------------------------------------------------------------
+# also used by tune_models.py
 def train_and_compare(engine, listings, target, trainers: dict, suffix: str = "") -> list[dict]:
-    """
-    Train every model in `trainers` on the same split, store its results in the database and
-    save the one with the lowest validation RMSE. `trainers` maps a model name to a function
-    (X_train, y_train, X_val, y_val) -> (fitted model, hyperparameters).
-    """
+    # trainers: name -> function(X_tr, y_tr, X_val, y_val) returning (model, params)
     train, val, test = split(listings[listings[target].notna()])
     parts = {"train": train, "validation": val, "test": test}
     y_tr, y_val = np.log1p(train[target]), np.log1p(val[target])

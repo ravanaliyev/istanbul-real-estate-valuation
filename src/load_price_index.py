@@ -1,20 +1,6 @@
 """
-CBRT (TCMB) EVDS export -> PostgreSQL `price_index`
-
-Input: data/tcmb_kfe_tufe.xlsx, downloaded from https://evds2.tcmb.gov.tr (monthly, level values, from 2010-01)
-    TP.KFE.TR10      Istanbul House Price Index (KFE), 2023 = 100
-    TP.GENENDEKS.T1  Consumer Price Index (TÜFE), 2003 = 100
-
-1. Read the sheet; drop the footer (series notes) and months without a KFE value (not published yet).
-2. Rebase both series so that their 2023 average = 100 (the two series have different base years).
-3. Real index = 100 * KFE / CPI: house prices after inflation.
-4. Rebuild `price_index` (and the empty trend tables) from sql/schema_price_index.sql.
-
-load_data.py does not touch these tables. Run `python src/train_lstm.py` afterwards.
-
-Usage:
-    python src/load_price_index.py
-    python src/load_price_index.py --xlsx path/file.xlsx
+Loads the Istanbul house price index (KFE) and CPI from the TCMB EVDS export into price_index.
+Both are rebased to 2023 = 100, real index = 100 * KFE / CPI.
 """
 
 import argparse
@@ -27,17 +13,17 @@ from config import DATA_DIR, DB_URL, SQL_DIR
 
 warnings.filterwarnings("ignore", message="Workbook contains no default style")
 
-COLUMNS = {"TP_KFE_TR10": "kfe", "TP_GENENDEKS_T1": "cpi"}   # EVDS writes the codes with '_' in the header
+COLUMNS = {"TP_KFE_TR10": "kfe", "TP_GENENDEKS_T1": "cpi"}
 BASE_YEAR = 2023
 
 
 def read_evds(path) -> pd.DataFrame:
     raw = pd.read_excel(path, dtype={"Tarih": str})
-    # Data rows have a 'YYYY-MM' date; the footer (series notes) does not
+    # drop the notes at the bottom of the sheet
     raw = raw[raw["Tarih"].str.fullmatch(r"\d{4}-\d{2}", na=False)]
     df = pd.DataFrame({"period": pd.to_datetime(raw["Tarih"], format="%Y-%m")})
     for src, dst in COLUMNS.items():
-        df[dst] = pd.to_numeric(raw[src], errors="coerce")   # empty cells ('') -> NaN
+        df[dst] = pd.to_numeric(raw[src], errors="coerce")
     missing = df[df[["kfe", "cpi"]].isna().any(axis=1)]
     if len(missing):
         print(f"Dropped {len(missing)} month(s) with a missing value: "
@@ -51,7 +37,6 @@ def read_evds(path) -> pd.DataFrame:
 
 
 def rebase(series: pd.Series, period: pd.Series, year: int = BASE_YEAR) -> pd.Series:
-    """Scale a series so that its average over `year` equals 100."""
     return 100 * series / series[period.dt.year == year].mean()
 
 

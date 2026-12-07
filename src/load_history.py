@@ -1,19 +1,6 @@
 """
-istanbul_house_prices_202x.csv -> PostgreSQL -> district price change 2020 vs 2022
-
-1. Write the 2020 CSV as-is (first 18 columns + pick-up date) into `raw_listings_2020`.
-2. Read it back FROM THE DATABASE, clean it and compute the median price per m² per district.
-3. Compute the same figure for 2022 from the cleaned `listings` table.
-4. Write both periods into `district_price_history`.
-   The view `v_district_price_change` compares districts with >= 50 listings in both periods.
-5. Print checks for the report: overall change, like-for-like change, rank correlation.
-
-Run `load_data.py` first: this script needs the `districts` and `listings` tables.
-It only replaces the rows of its own two tables, so it can be run again at any time.
-
-Usage:
-    python src/load_history.py
-    python src/load_history.py --csv path/istanbul_house_prices_202x.csv
+Loads the 2020 listings and compares the median price per m² of each district with 2022.
+Needs the tables from load_data.py. Only replaces its own two tables.
 """
 
 import argparse
@@ -24,7 +11,7 @@ from sqlalchemy import create_engine, text
 
 from config import DATA_DIR, DB_URL
 
-# CSV column -> raw_listings_2020 column (the first 18 columns of the CSV)
+# only the first 18 columns are used
 RAW_COLUMNS = {
     "District": "district", "Neighborhood": "neighborhood", "Price": "price",
     "Adrtisement Date": "ad_date", "m² (Gross)": "gross_m2", "m² (Net)": "net_m2",
@@ -38,18 +25,15 @@ RAW_COLUMNS = {
 PERIOD_2020 = "2020-01"   # ads from December 2019 - January 2020
 PERIOD_2022 = "2022-02"   # listings collected up to February / March 2022
 
-# 2020 cleaning thresholds (2022 data is already cleaned by load_data.py)
 PRICE_RANGE = (50_000, 100_000_000)        # TL
 GROSS_M2_RANGE = (30, 1000)
-PRICE_PER_M2_QUANTILES = (0.005, 0.995)    # drop the extreme 0.5% on each side
+PRICE_PER_M2_QUANTILES = (0.005, 0.995)
 MIN_LISTINGS = 50                          # per district, in both periods
 
 
-# ----------------------------------------------------------------------
-# Helpers
-# ----------------------------------------------------------------------
+# helpers
 def age_group_2020(value: str) -> str | None:
-    """'0' -> 'new', '3' -> '1-4', '5-10 between' -> '5-10', '31  and more than' -> '21+'"""
+    # e.g. '5-10 between' -> '5-10', '31  and more than' -> '21+'
     if pd.isna(value):
         return None
     first = int(value.split("-")[0].split()[0])
@@ -57,7 +41,7 @@ def age_group_2020(value: str) -> str | None:
 
 
 def age_group(age: float) -> str | None:
-    """Common building-age groups for both periods (2022 data only has '21 and above')."""
+    # same groups for both years (2022 data stops at '21 and above')
     if pd.isna(age):
         return None
     if age == 0:
@@ -115,11 +99,7 @@ def district_medians(df: pd.DataFrame, period: str, source: str) -> pd.DataFrame
 
 
 def like_for_like_change(a: pd.DataFrame, b: pd.DataFrame, min_cell: int = 5) -> float:
-    """
-    Price change with the housing mix held constant: compare the median price per m² of the
-    same district + number of rooms + building-age group in both periods, then average the
-    log ratios weighted by the 2022 listing count.
-    """
+    # compare same district + rooms + age group, weighted by 2022 counts
     keys = ["district", "rooms", "age_group"]
     ga = a.groupby(keys)["price_per_m2"].agg(["median", "size"])
     gb = b.groupby(keys)["price_per_m2"].agg(["median", "size"])
@@ -129,16 +109,14 @@ def like_for_like_change(a: pd.DataFrame, b: pd.DataFrame, min_cell: int = 5) ->
     return float(np.exp(np.average(log_ratio, weights=cells["size_b"])) - 1)
 
 
-# ----------------------------------------------------------------------
-# Main
-# ----------------------------------------------------------------------
+# main
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default=DATA_DIR / "istanbul_house_prices_202x.csv")
     args = ap.parse_args()
     engine = create_engine(DB_URL)
 
-    # 1) CSV -> raw_listings_2020 (semicolon separated, UTF-8 with BOM)
+    # file is ; separated with a BOM
     csv = pd.read_csv(args.csv, sep=";", encoding="utf-8-sig", dtype=str)
     raw = csv[list(RAW_COLUMNS)].rename(columns=RAW_COLUMNS)
     raw["pick_up_date"] = csv.iloc[:, -1]
@@ -149,15 +127,12 @@ def main():
         raw.to_sql("raw_listings_2020", c, if_exists="append", index=False, method="multi", chunksize=2000)
     print(f"raw_listings_2020: {len(raw):,} rows loaded.")
 
-    # 2) Read back from the database and clean
     a = clean_2020(pd.read_sql("SELECT * FROM raw_listings_2020 ORDER BY source_row", engine))
 
-    # 3) 2022 data from the cleaned listings
     b = pd.read_sql("SELECT district, price, gross_m2, rooms, building_age FROM v_listings", engine)
     b["price_per_m2"] = b["price"].astype(float) / b["gross_m2"]
     b["age_group"] = b["building_age"].apply(age_group)
 
-    # 4) District medians -> district_price_history
     district_id = dict(pd.read_sql("SELECT name, district_id FROM districts", engine).values)
     unknown = set(a["district"]) - set(district_id)
     if unknown:
@@ -170,7 +145,6 @@ def main():
         history.to_sql("district_price_history", c, if_exists="append", index=False)
     print(f"district_price_history: {len(history)} rows ({history['period'].value_counts().to_dict()})")
 
-    # 5) Checks for the report
     change = pd.read_sql("SELECT * FROM v_district_price_change ORDER BY change_pct DESC", engine)
     med_a, med_b = a["price_per_m2"].median(), b["price_per_m2"].median()
     excluded = sorted(set(district_id) - set(change["district"]))
@@ -181,7 +155,6 @@ def main():
     print(f"Like-for-like (district+rooms+age):  {like_for_like_change(a, b):+.0%}")
     print(f"Districts compared (>= {MIN_LISTINGS} listings in both periods): {len(change)}")
     print(f"Excluded: {', '.join(excluded)}")
-    # Spearman = Pearson correlation of the ranks
     spearman = change["median_2020"].rank().corr(change["median_2022"].rank())
     print(f"Rank correlation of district prices (Spearman): {spearman:.2f}")
     print("\nTop 5 / bottom 5 districts by change:")

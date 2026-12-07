@@ -1,18 +1,8 @@
 """
-HouseData.csv -> PostgreSQL
+Loads HouseData.csv into PostgreSQL, cleans it and fills the listings tables.
+Note: this recreates all tables (schema.sql).
 
-1. Run sql/schema.sql (all tables are recreated from scratch).
-2. Write the CSV as-is into `raw_listings`.
-3. Read the raw data back FROM THE DATABASE and clean it.
-4. Write the clean data into `districts`, `neighborhoods` and `listings`,
-   and the number of rows affected by each cleaning step into `cleaning_summary`.
-
-Usage:
-    python src/load_data.py                     # data/HouseData.csv
-    python src/load_data.py --csv path/HouseData.csv
-
-The connection string is read from the DATABASE_URL environment variable.
-If it is not set, the Postgres.app default is used (your macOS user, no password).
+python src/load_data.py [--csv path/HouseData.csv]
 """
 
 import argparse
@@ -26,7 +16,6 @@ from sqlalchemy.engine import make_url
 
 from config import DATA_DIR, DB_URL, SQL_DIR
 
-# CSV column name -> raw_listings column name
 RAW_COLUMNS = {
     "district": "district", "price": "price", "address": "address",
     "AdUpdateDate": "ad_update_date", "Category": "category",
@@ -47,15 +36,14 @@ RAW_COLUMNS = {
     "BathroomSquareMeters": "bathroom_square_meters", "BalconySquareMeters": "balcony_square_meters",
 }
 
-# Turkish month names used in the dates of the source data
 MONTHS = {"Ocak": 1, "Şubat": 2, "Mart": 3, "Nisan": 4, "Mayıs": 5, "Haziran": 6,
           "Temmuz": 7, "Ağustos": 8, "Eylül": 9, "Ekim": 10, "Kasım": 11, "Aralık": 12}
 
-# Building age ranges -> midpoint ("Yeni" = new, "Ve Üzeri" = and above)
+# age ranges -> midpoint
 BUILDING_AGE = {"0 (Yeni)": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5-10": 7, "11-15": 13,
                 "16-20": 18, "20 Ve Üzeri": 25, "21 Ve Üzeri": 25}
 
-# Cleaning thresholds
+# cleaning limits
 KEPT_TYPES = {"Daire", "Residence"}            # apartment, residence
 PRICE_RANGE = (100_000, 100_000_000)           # TL
 GROSS_M2_RANGE = (30, 1000)
@@ -64,11 +52,8 @@ PRICE_PER_M2_QUANTILES = (0.005, 0.995)        # drop the extreme 0.5% on each s
 MAX_RENT_YIELD = 0.20                          # yearly rent / price above this -> rent is a likely typo
 
 
-# ----------------------------------------------------------------------
-# Parsing helpers
-# ----------------------------------------------------------------------
+# parsing helpers
 def parse_number(series: pd.Series, pattern: str, thousands_sep: str) -> pd.Series:
-    """Take the number at the start of the text and remove the thousands separator."""
     s = series.str.extract(pattern)[0].str.replace(thousands_sep, "", regex=False)
     return pd.to_numeric(s, errors="coerce")
 
@@ -100,7 +85,7 @@ def split_rooms(value):
 
 
 def floor_number(value, building_floors):
-    """Convert the floor label to a number: basement < 0, ground-level floors = 0."""
+    # basement < 0, ground level = 0
     if pd.isna(value):
         return None
     m = re.fullmatch(r"(\d+)\. Kat", value)                  # "3. Kat" = 3rd floor
@@ -114,7 +99,6 @@ def floor_number(value, building_floors):
         return (int(m.group(1)) + int(m.group(2))) // 2
     if value == "40+. Kat":
         return 40
-    # entrance, raised entrance, garden floor, garden duplex, detached, villa type
     if value in {"Düz Giriş", "Yüksek Giriş", "Bahçe Katı", "Bahçe Dublex", "Müstakil", "Villa Tipi"}:
         return 0
     if "Bodrum" in value:                                     # basement
@@ -125,14 +109,11 @@ def floor_number(value, building_floors):
 
 
 def yes_no(series: pd.Series, yes: str, no: str) -> pd.Series:
-    return series.map({yes: True, no: False})  # anything else -> NaN (NULL)
+    return series.map({yes: True, no: False})
 
 
-# ----------------------------------------------------------------------
-# Cleaning
-# ----------------------------------------------------------------------
+# cleaning
 def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return (clean listings, cleaning summary). The summary has one row per cleaning step."""
     summary = [{"step": "raw", "description": "Raw listings loaded from the CSV",
                 "action": "loaded", "rows_affected": len(raw), "rows_remaining": len(raw)}]
 
@@ -140,14 +121,13 @@ def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         summary.append({"step": step, "description": description, "action": action,
                         "rows_affected": int(n), "rows_remaining": int(remaining)})
 
-    # 1) Exact duplicates: every column identical except source_row
+    # exact duplicates
     content_cols = [c for c in raw.columns if c not in ("source_row", "loaded_at")]
     dup = raw.duplicated(subset=content_cols)
     raw = raw[~dup]
     record("exact_duplicate", "Exact duplicate listings removed", "dropped", dup.sum(), len(raw))
 
-    # 2) Near duplicates: the same listing re-posted, identical except the listing / update dates.
-    #    The most recently updated copy is kept.
+    # same listing posted again with other dates, keep the latest one
     date_cols = ["ad_creation_date", "ad_update_date"]
     raw = raw.assign(_updated=parse_date(raw["ad_update_date"]))
     raw = raw.sort_values(["_updated", "source_row"], ascending=[False, True], na_position="last")
@@ -156,16 +136,16 @@ def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     record("near_duplicate", "Same listing posted with different dates removed (latest copy kept)",
            "dropped", dup.sum(), len(raw))
 
-    # Address: ['Anasayfa', 'Satılık Daire', 'İstanbul Satılık Daire', 'Adalar Satılık Daire', 'Maden Mahallesi Satılık Daire']
+    # address looks like ['Anasayfa', 'Satılık Daire', 'İstanbul Satılık Daire', 'Adalar Satılık Daire', 'Maden Mahallesi Satılık Daire']
     address = raw["address"].apply(ast.literal_eval)
-    for_sale = r"\s+Satılık.*$"  # "Satılık" = for sale
+    for_sale = r"\s+Satılık.*$"
 
     df = pd.DataFrame({"source_row": raw["source_row"].astype(int).values})
     df["property_type"] = address.str[1].str.replace("Satılık ", "", regex=False).values
     df["district"] = address.str[3].str.replace(for_sale, "", regex=True).str.strip().values
     df["neighborhood"] = address.str[4].str.replace(for_sale, "", regex=True).str.strip().values
 
-    # Price: handles discount tags such as '700,000TLarrow_downward%16'
+    # some prices have a discount tag, e.g. '700,000TLarrow_downward%16'
     df["price"] = parse_number(raw["price"], r"^([\d,]+)TL", ",").values
     df["rent"] = parse_number(raw["rental_income"], r"^([\d.]+) TL", ".").values
     df["gross_m2"] = parse_number(raw["gross_square_meters"], r"^([\d.]+) m2", ".").values
@@ -175,7 +155,6 @@ def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     df["rooms"] = rooms.str[0].values
     df["living_rooms"] = rooms.str[1].values
 
-    # "Yok" = none
     df["bathrooms"] = raw["number_of_bathrooms"].replace({"Yok": "0", "6+": "6"}).pipe(pd.to_numeric, errors="coerce").values
     df["building_age"] = raw["building_age"].map(BUILDING_AGE).values
     df["building_floors"] = pd.to_numeric(raw["number_floors_of_building"], errors="coerce").values
@@ -194,7 +173,7 @@ def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     df["listed_date"] = parse_date(raw["ad_creation_date"]).values
     df["updated_date"] = parse_date(raw["ad_update_date"]).values
 
-    # --- Filters ---
+    # filters
     bad = ~df["property_type"].isin(KEPT_TYPES)
     df = df[~bad]
     record("not_apartment", "Not an apartment or residence (villa, building, etc.) removed",
@@ -215,12 +194,11 @@ def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     record("price_per_m2_outlier", f"Price per m² outside {low:,.0f} - {high:,.0f} TL (extreme 0.5% each side) removed",
            "dropped", bad.sum(), len(df))
 
-    # Implausible values -> NULL (the row is kept)
+    # wrong values -> NULL, row stays
     bad = (df["net_m2"] > df["gross_m2"]) | (df["net_m2"] < 15)
     df.loc[bad, "net_m2"] = np.nan
     record("net_m2_implausible", "Net m² larger than gross m² or below 15 m² set to NULL", "set_null", bad.sum(), len(df))
 
-    # Rent: the row always stays for the price model
     bad = df["rent"].notna() & ~df["rent"].between(*RENT_RANGE)
     df.loc[bad, "rent"] = np.nan
     record("rent_out_of_range", "Rent outside 500 - 100,000 TL set to NULL", "set_null", bad.sum(), len(df))
@@ -241,9 +219,7 @@ def clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return df.reset_index(drop=True), summary
 
 
-# ----------------------------------------------------------------------
-# Database
-# ----------------------------------------------------------------------
+# database
 def create_database_if_missing(url: str):
     u = make_url(url)
     admin = create_engine(u.set(database="postgres"), isolation_level="AUTOCOMMIT")
@@ -263,23 +239,20 @@ def main():
     create_database_if_missing(DB_URL)
     engine = create_engine(DB_URL)
 
-    # 1) Schema
     with engine.begin() as c:
         c.exec_driver_sql((SQL_DIR / "schema.sql").read_text(encoding="utf-8"))
     print("Schema created.")
 
-    # 2) CSV -> raw_listings
     csv = pd.read_csv(args.csv, dtype=str)
     csv = csv.rename(columns={"Unnamed: 0": "source_row", **RAW_COLUMNS})
     csv["source_row"] = csv["source_row"].astype(int)
     csv.to_sql("raw_listings", engine, if_exists="append", index=False, method="multi", chunksize=2000)
     print(f"raw_listings: {len(csv):,} rows loaded.")
 
-    # 3) Read the raw data back from the database and clean it
+    # clean the data from the db, not the csv
     raw = pd.read_sql("SELECT * FROM raw_listings ORDER BY source_row", engine)
     cleaned, cleaning_summary = clean(raw)
 
-    # 4) districts -> neighborhoods -> listings
     with engine.begin() as c:
         districts = pd.DataFrame({"name": sorted(cleaned["district"].unique())})
         districts.to_sql("districts", c, if_exists="append", index=False)
